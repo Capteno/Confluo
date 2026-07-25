@@ -11,3 +11,15 @@ script = ExtResource("1")
 focus_mode = 0
 theme_override_font_sizes/font_size = 22
 text = "Calibrer (C)"
+
+[node name="AnalyzeButton" type="Button" parent="."]
+focus_mode = 0
+theme_override_font_sizes/font_size = 24
+text = "Analyser une musique (A)"
+
+[node name="FileDialog" type="FileDialog" parent="."]
+title = "Choisir une musique"
+file_mode = 0
+access = 2
+use_native_dialog = true
+filters = PackedStringArray("*.mp3,*.ogg,*.wav;Musiques")

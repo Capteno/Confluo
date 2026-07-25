@@ -1,15 +1,22 @@
 extends Node2D
-## Jeu de rythme à une touche. Les notes viennent des fichiers songs/*.json
-## produits par tools/analyze.py.
+## Jeu de rythme à quatre flèches. Les notes convergent vers le cercle du joueur ; il faut
+## appuyer sur la flèche du côté d'où elles arrivent. SongAnalyzer crée les notes à partir
+## de n'importe quelle musique.
 
-enum State { MENU, PLAYING, RESULTS, CALIBRATING, CALIBRATED }
+enum State { MENU, PLAYING, RESULTS, CALIBRATING, CALIBRATED, ANALYZING }
 
-const SONGS_DIR := "res://songs"
+const BUILTIN_SONGS := "res://songs"
+const USER_SONGS := "user://songs"
 const SETTINGS := "user://settings.cfg"
 const PERFECT := 0.07  # tolérance en secondes
 const GOOD := 0.15
 const LEAD_IN := 2.0  # silence avant la musique, le temps de voir arriver les notes
-const TRAVEL := 1.5  # temps de trajet d'une note jusqu'à la ligne
+const TRAVEL := 1.2  # temps de trajet d'une note jusqu'au cercle
+const RING := 62.0  # rayon du cercle du joueur
+# Dans l'ordre de SongAnalyzer.Dir : gauche, droite, haut, bas.
+const DIRECTIONS: Array[Vector2] = [Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN]
+const KEYS := [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN]
+const COLORS: Array[Color] = [Color("5aa9ff"), Color("b48cff"), Color("4de0d0"), Color("ff9f5a")]
 const CLICK_PERIOD := 0.6  # métronome de calibration : 100 BPM
 const COUNT_IN := 4  # clics à écouter avant de taper
 const CALIBRATION_TAPS := 16
@@ -20,11 +27,11 @@ const COLOR_GOOD := Color("6fdc8c")
 const COLOR_MISS := Color("ff6b6b")
 
 var state := State.MENU
-var songs: Array[String] = []
+var songs: Array[String] = []  # chemins des fichiers de notes
 var selected := 0
 var error_text := ""
 
-var notes: Array = []  # { t, force, done, missed }
+var notes: Array = []  # { t, force, dir, done, missed }
 var next_note := 0  # première note pas encore jugée
 var song_time := 0.0
 var music_started := false
@@ -43,23 +50,102 @@ var calibration_taps := {}  # numéro du clic -> écart en secondes
 var calibration_ok := false
 var calibration_message := ""
 
+var analyzer: SongAnalyzer
+var analysis: Thread
+var analyzed_path := ""
+
 var feedback := ""
+var feedback_dir := 0
 var feedback_color := Color.WHITE
 var feedback_age := 1.0
 
 @onready var player: AudioStreamPlayer = $Player
 @onready var calibrate_button: Button = $CalibrateButton
+@onready var analyze_button: Button = $AnalyzeButton
+@onready var file_dialog: FileDialog = $FileDialog
 
 
 func _ready() -> void:
-	for file in DirAccess.get_files_at(SONGS_DIR):
-		if file.ends_with(".json"):
-			songs.append(file.get_basename())
+	DirAccess.make_dir_recursive_absolute(USER_SONGS)
+	list_songs()
 	var config := ConfigFile.new()
 	if config.load(SETTINGS) == OK:
 		offset = config.get_value("input", "offset", 0.0)
 	player.finished.connect(_on_music_finished)
 	calibrate_button.pressed.connect(start_calibration)
+	analyze_button.pressed.connect(file_dialog.popup_centered_ratio)
+	file_dialog.file_selected.connect(analyze_file)
+	get_window().files_dropped.connect(func(files: PackedStringArray) -> void: analyze_file(files[0]))
+
+
+func _exit_tree() -> void:
+	if analysis:
+		analyzer.cancelled = true
+		analysis.wait_to_finish()
+
+
+## Les musiques du joueur passent en premier et remplacent celles du jeu si le nom est le même.
+func list_songs() -> void:
+	songs.clear()
+	var names := []
+	for dir: String in [USER_SONGS, BUILTIN_SONGS]:
+		for file in DirAccess.get_files_at(dir):
+			if file.ends_with(".json") and not names.has(file):
+				names.append(file)
+				songs.append(dir.path_join(file))
+	selected = clampi(selected, 0, maxi(songs.size() - 1, 0))
+
+
+## Analyse une musique du joueur sur un fil séparé, pour ne pas figer le jeu.
+func analyze_file(path: String) -> void:
+	if state != State.MENU:
+		return
+	var stream := load_stream(path)
+	if stream == null:
+		error_text = "Format non reconnu : choisis un fichier MP3, OGG ou WAV"
+		return
+	error_text = ""
+	analyzed_path = path
+	analyzer = SongAnalyzer.new()
+	analysis = Thread.new()
+	analysis.start(analyzer.analyze.bind(stream))
+	state = State.ANALYZING
+
+
+func finish_analysis() -> void:
+	var chart: Dictionary = analysis.wait_to_finish()
+	analysis = null
+	state = State.MENU
+	if chart.is_empty():
+		error_text = analyzer.error  # vide si le joueur a annulé
+		return
+	var audio := USER_SONGS.path_join(analyzed_path.get_file())
+	if analyzed_path != ProjectSettings.globalize_path(audio) and DirAccess.copy_absolute(analyzed_path, audio) != OK:
+		error_text = "Impossible de copier la musique"
+		return
+	chart.audio = audio.get_file()
+	var chart_path := audio.get_basename() + ".json"
+	var file := FileAccess.open(chart_path, FileAccess.WRITE)
+	if file == null:
+		error_text = "Impossible d'enregistrer les notes"
+		return
+	file.store_string(JSON.stringify(chart))
+	file.close()
+	list_songs()
+	selected = songs.find(chart_path)
+	if chart.on_grid < 0.7:
+		error_text = "Rythme difficile à suivre : les notes peuvent être approximatives"
+
+
+func load_stream(path: String) -> AudioStream:
+	match path.get_extension().to_lower():
+		"mp3":
+			return AudioStreamMP3.load_from_file(path)
+		"ogg":
+			return AudioStreamOggVorbis.load_from_file(path)
+		"wav":
+			return AudioStreamWAV.load_from_file(path)
+	return null
 
 
 func _on_music_finished() -> void:
@@ -71,16 +157,18 @@ func _on_music_finished() -> void:
 func _input(event: InputEvent) -> void:
 	if not (event is InputEventKey and event.pressed and not event.echo):
 		return
+	if state == State.ANALYZING:
+		if event.keycode == KEY_ESCAPE:
+			analyzer.cancelled = true
+		return
 	if state == State.PLAYING or state == State.CALIBRATING:
-		match event.keycode:
-			KEY_SPACE:
-				if state == State.PLAYING:
-					hit()
-				else:
-					calibration_tap()
-			KEY_ESCAPE:
-				player.stop()
-				state = State.MENU
+		if event.keycode == KEY_ESCAPE:
+			player.stop()
+			state = State.MENU
+		elif state == State.PLAYING and KEYS.has(event.keycode):
+			hit(KEYS.find(event.keycode))
+		elif state == State.CALIBRATING and event.keycode == KEY_SPACE:
+			calibration_tap()
 		return
 	if state != State.MENU:
 		if result_age < 1.0:  # un appui de trop ne doit pas fermer le résultat
@@ -96,6 +184,8 @@ func _input(event: InputEvent) -> void:
 				start(songs[selected])
 		KEY_C:
 			start_calibration()
+		KEY_A:
+			file_dialog.popup_centered_ratio()
 		KEY_UP:
 			selected = posmod(selected - 1, maxi(songs.size(), 1))
 		KEY_DOWN:
@@ -175,21 +265,22 @@ func median(values: Array) -> float:
 	return sorted[middle] if sorted.size() % 2 == 1 else (sorted[middle - 1] + sorted[middle]) / 2.0
 
 
-func start(song: String) -> void:
-	var chart: Variant = JSON.parse_string(FileAccess.get_file_as_string(SONGS_DIR.path_join(song + ".json")))
+func start(chart_path: String) -> void:
+	var chart: Variant = JSON.parse_string(FileAccess.get_file_as_string(chart_path))
 	if not (chart is Dictionary and chart.has("notes") and chart.has("audio")):
-		error_text = "Fichier de notes illisible : %s.json" % song
+		error_text = "Fichier de notes illisible : %s" % chart_path.get_file()
 		return
-	var stream := AudioStreamOggVorbis.load_from_file(SONGS_DIR.path_join(chart.audio))
+	var stream := load_stream(chart_path.get_base_dir().path_join(chart.audio))
 	if stream == null:
 		error_text = "Musique illisible : %s" % chart.audio
 		return
 	error_text = ""
 	player.stream = stream
 	notes = chart.notes
-	for note in notes:
-		note.done = false
-		note.missed = false
+	for i in notes.size():
+		notes[i].dir = int(notes[i].get("dir", (i / 4) % 4))
+		notes[i].done = false
+		notes[i].missed = false
 	next_note = 0
 	song_time = -LEAD_IN
 	music_started = false
@@ -206,6 +297,8 @@ func start(song: String) -> void:
 func _process(delta: float) -> void:
 	feedback_age += delta
 	result_age += delta
+	if state == State.ANALYZING and not analysis.is_alive():
+		finish_analysis()
 	if state == State.CALIBRATING:
 		update_time(delta)
 	elif state == State.PLAYING:
@@ -219,6 +312,7 @@ func _process(delta: float) -> void:
 			result_age = 0.0
 			state = State.RESULTS
 	calibrate_button.visible = state == State.MENU
+	analyze_button.visible = state == State.MENU
 	queue_redraw()
 
 
@@ -243,18 +337,19 @@ func heard_time() -> float:
 	return song_time - offset
 
 
-func hit() -> void:
+func hit(dir: int) -> void:
 	var best := -1
 	for i in range(next_note, notes.size()):
 		if notes[i].t > heard_time() + GOOD:
 			break
-		if not notes[i].done and (best < 0 or absf(notes[i].t - heard_time()) < absf(notes[best].t - heard_time())):
+		if not notes[i].done and notes[i].dir == dir and (best < 0 or absf(notes[i].t - heard_time()) < absf(notes[best].t - heard_time())):
 			best = i
 	if best < 0 or absf(notes[best].t - heard_time()) > GOOD:
 		combo = 0
 		return
 	var error: float = heard_time() - notes[best].t
 	notes[best].done = true
+	feedback_dir = dir
 	errors.append(error)
 	combo += 1
 	best_combo = maxi(best_combo, combo)
@@ -301,37 +396,69 @@ func _draw() -> void:
 			draw_calibration(size)
 		State.CALIBRATED:
 			draw_calibrated(size)
+		State.ANALYZING:
+			draw_analysis(size)
 
 
 func draw_menu(size: Vector2) -> void:
-	calibrate_button.position = Vector2((size.x - calibrate_button.size.x) / 2, size.y * 0.76)
+	analyze_button.position = Vector2((size.x - analyze_button.size.x) / 2, size.y * 0.6)
+	calibrate_button.position = Vector2((size.x - calibrate_button.size.x) / 2, size.y * 0.71)
 	text_line("RhythmDancer", size.y * 0.2, 56, COLOR_PERFECT)
 	if songs.is_empty():
-		text_line("Aucune musique : lance tools/analyze.py sur un fichier audio", size.y * 0.45, 24)
-		return
-	text_line("↑  %s  ↓" % songs[selected], size.y * 0.42, 34)
-	text_line("Espace : jouer", size.y * 0.55, 24)
-	text_line("← →  calibration : %+d ms" % roundi(offset * 1000), size.y * 0.71, 20, Color.GRAY)
+		text_line("Analyse une musique pour commencer", size.y * 0.42, 28)
+	else:
+		text_line("↑  %s  ↓" % songs[selected].get_file().get_basename(), size.y * 0.38, 34)
+		text_line("Espace : jouer", size.y * 0.48, 24)
+	text_line("← →  calibration : %+d ms" % roundi(offset * 1000), size.y * 0.84, 18, Color.GRAY)
 	text_line(error_text, size.y * 0.93, 20, COLOR_MISS)
 
 
+func draw_analysis(size: Vector2) -> void:
+	text_line("Analyse en cours", size.y * 0.35, 40, COLOR_PERFECT)
+	text_line(analyzed_path.get_file(), size.y * 0.45, 22)
+	var bar := Rect2(size.x * 0.3, size.y * 0.55, size.x * 0.4, 14)
+	draw_rect(bar, Color("2b3044"))
+	draw_rect(Rect2(bar.position, Vector2(bar.size.x * analyzer.progress, bar.size.y)), COLOR_PERFECT)
+	text_line("Échap : annuler", size.y * 0.93, 18, Color.GRAY)
+
+
 func draw_game(size: Vector2) -> void:
-	var line_x := note_x(heard_time(), size)
-	var y := size.y * 0.5
-	var pulse := maxf(0.0, 1.0 - feedback_age * 5.0)
-	draw_line(Vector2(0, y), Vector2(size.x, y), Color("2b3044"), 4)
-	draw_circle(Vector2(line_x, y), 40 + 10 * pulse, Color("2b3044").lerp(feedback_color, pulse))
-	draw_arc(Vector2(line_x, y), 40, 0, TAU, 48, Color.WHITE, 3, true)
+	var center := size / 2
+	for dir in 4:
+		var edge := center + DIRECTIONS[dir] * RING
+		draw_line(edge, center + DIRECTIONS[dir] * note_distance(heard_time() + TRAVEL, size), Color(COLORS[dir], 0.12), 4)
+	draw_circle(center, RING, Color("1d2130"))
+	draw_arc(center, RING, 0, TAU, 64, Color("4a5270"), 3, true)
+	for dir in 4:
+		draw_arrow(center + DIRECTIONS[dir] * RING, dir, 13, COLORS[dir])
+	# Seul un appui réussi allume le cercle, du côté de la note.
+	var pulse := maxf(0.0, 1.0 - feedback_age * 4.0)
+	if pulse > 0:
+		var angle := DIRECTIONS[feedback_dir].angle()
+		draw_arc(center, RING + 6 * pulse, angle - PI / 4, angle + PI / 4, 24, Color(feedback_color, pulse), 10, true)
 	for i in range(maxi(next_note - 10, 0), notes.size()):
-		var x := note_x(notes[i].t, size)
-		if x > size.x + 40:
+		var note: Dictionary = notes[i]
+		var ahead: float = note.t - heard_time()
+		if ahead > TRAVEL:
 			break
-		if not notes[i].done:
-			draw_circle(Vector2(x, y), 16 + 14 * notes[i].force, Color("3a4056") if notes[i].missed else Color("5aa9ff"))
-	if feedback_age < 0.5:
-		text_line(feedback, size.y * 0.3, 40, Color(feedback_color, 1.0 - feedback_age * 2.0))
-	text_line("Combo %d" % combo, size.y * 0.75, 30)
-	text_line("Espace : taper    Échap : quitter", size.y * 0.93, 18, Color.GRAY)
+		if note.done or ahead < -0.3:
+			continue
+		var place: Vector2 = center + DIRECTIONS[note.dir] * note_distance(note.t, size)
+		var fade := clampf((TRAVEL - ahead) * 6, 0, 1) * clampf(1 + ahead / 0.3, 0, 1)
+		var color := Color("3a4056") if note.missed else COLORS[note.dir]
+		draw_circle(place, 16 + 7 * note.force, Color(color, fade))
+		draw_arrow(place, note.dir, 9, Color(Color("14161f"), fade))
+	draw_string(ThemeDB.fallback_font, center + Vector2(-RING, 12), str(combo), HORIZONTAL_ALIGNMENT_CENTER, RING * 2, 34)
+	if feedback_age < 0.4:
+		draw_string(ThemeDB.fallback_font, center + Vector2(-RING, 34), feedback, HORIZONTAL_ALIGNMENT_CENTER, RING * 2, 15, feedback_color)
+	draw_string(ThemeDB.fallback_font, Vector2(24, size.y - 24), "Flèches : jouer    Échap : quitter", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color.GRAY)
+
+
+## Triangle qui pointe vers le côté `dir`, comme la flèche du clavier.
+func draw_arrow(place: Vector2, dir: int, radius: float, color: Color) -> void:
+	var forward := DIRECTIONS[dir] * radius
+	var side := forward.orthogonal() * 0.9
+	draw_colored_polygon(PackedVector2Array([place + forward, place - forward * 0.6 + side, place - forward * 0.6 - side]), color)
 
 
 func draw_calibration(size: Vector2) -> void:
@@ -352,9 +479,10 @@ func draw_calibrated(size: Vector2) -> void:
 	text_line("Espace : menu    C : recommencer", size.y * 0.85, 22)
 
 
-func note_x(t: float, size: Vector2) -> float:
-	var line_x := size.x * 0.2
-	return line_x + (t - heard_time()) / TRAVEL * (size.x - line_x)
+## Distance au centre : la note touche le cercle à l'instant exact où il faut appuyer.
+## Même distance dans les quatre directions, donc même vitesse partout.
+func note_distance(t: float, size: Vector2) -> float:
+	return RING + (t - heard_time()) / TRAVEL * (size.y / 2 - RING)
 
 
 func draw_results(size: Vector2) -> void:
