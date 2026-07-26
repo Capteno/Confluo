@@ -11,7 +11,9 @@ const SETTINGS := "user://settings.cfg"
 const PERFECT := 0.07  # tolérance en secondes
 const GOOD := 0.15
 const LEAD_IN := 2.0  # silence avant la musique, le temps de voir arriver les notes
-const TRAVEL := 1.2  # temps de trajet d'une note jusqu'au cercle
+const LEVELS := ["easy", "normal", "hard"]
+const LEVEL_NAMES := ["Facile", "Normal", "Difficile"]
+const LEVEL_TRAVEL := [1.6, 1.3, 1.1]  # temps de trajet d'une note jusqu'au cercle
 const RING := 62.0  # rayon du cercle du joueur
 # Dans l'ordre de SongAnalyzer.Dir : gauche, droite, haut, bas.
 const DIRECTIONS: Array[Vector2] = [Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN]
@@ -33,6 +35,10 @@ var error_text := ""
 
 var notes: Array = []  # { t, force, dir, done, missed }
 var next_note := 0  # première note pas encore jugée
+var level := 1
+var travel := 1.3
+var beat := 0.0  # durée d'un temps, 0 si inconnue
+var first_beat := 0.0  # début d'une mesure
 var song_time := 0.0
 var music_started := false
 var offset := 0.0  # calibration : délai entre le son envoyé et l'appui du joueur
@@ -71,6 +77,7 @@ func _ready() -> void:
 	var config := ConfigFile.new()
 	if config.load(SETTINGS) == OK:
 		offset = config.get_value("input", "offset", 0.0)
+		level = clampi(config.get_value("game", "level", 1), 0, 2)
 	player.finished.connect(_on_music_finished)
 	calibrate_button.pressed.connect(start_calibration)
 	analyze_button.pressed.connect(file_dialog.popup_centered_ratio)
@@ -190,16 +197,24 @@ func _input(event: InputEvent) -> void:
 			selected = posmod(selected - 1, maxi(songs.size(), 1))
 		KEY_DOWN:
 			selected = posmod(selected + 1, maxi(songs.size(), 1))
-		KEY_LEFT:
-			set_offset(offset - 0.005)
-		KEY_RIGHT:
-			set_offset(offset + 0.005)
+		KEY_LEFT, KEY_RIGHT:
+			var way := 1 if event.keycode == KEY_RIGHT else -1
+			if event.shift_pressed:
+				set_offset(offset + 0.005 * way)
+			else:
+				level = clampi(level + way, 0, 2)
+				save_settings()
 
 
 func set_offset(value: float) -> void:
 	offset = clampf(snappedf(value, 0.005), -0.3, 0.3)
+	save_settings()
+
+
+func save_settings() -> void:
 	var config := ConfigFile.new()
 	config.set_value("input", "offset", offset)
+	config.set_value("game", "level", level)
 	config.save(SETTINGS)
 
 
@@ -270,15 +285,21 @@ func start(chart_path: String) -> void:
 	if not (chart is Dictionary and chart.has("notes") and chart.has("audio")):
 		error_text = "Fichier de notes illisible : %s" % chart_path.get_file()
 		return
+	if not chart.notes is Dictionary:  # analysé avant l'ajout des difficultés
+		analyze_file(ProjectSettings.globalize_path(chart_path.get_base_dir().path_join(chart.audio)))
+		return
 	var stream := load_stream(chart_path.get_base_dir().path_join(chart.audio))
 	if stream == null:
 		error_text = "Musique illisible : %s" % chart.audio
 		return
 	error_text = ""
 	player.stream = stream
-	notes = chart.notes
+	notes = chart.notes[LEVELS[level]]
+	travel = LEVEL_TRAVEL[level]
+	beat = 60.0 / chart.bpm
+	first_beat = chart.start
 	for i in notes.size():
-		notes[i].dir = int(notes[i].get("dir", (i / 4) % 4))
+		notes[i].dir = int(notes[i].dir)
 		notes[i].done = false
 		notes[i].missed = false
 	next_note = 0
@@ -407,9 +428,10 @@ func draw_menu(size: Vector2) -> void:
 	if songs.is_empty():
 		text_line("Analyse une musique pour commencer", size.y * 0.42, 28)
 	else:
-		text_line("↑  %s  ↓" % songs[selected].get_file().get_basename(), size.y * 0.38, 34)
-		text_line("Espace : jouer", size.y * 0.48, 24)
-	text_line("← →  calibration : %+d ms" % roundi(offset * 1000), size.y * 0.84, 18, Color.GRAY)
+		text_line("↑  %s  ↓" % songs[selected].get_file().get_basename(), size.y * 0.35, 34)
+		text_line("%s  %s  %s" % ["←" if level > 0 else "   ", LEVEL_NAMES[level], "→" if level < 2 else "   "], size.y * 0.43, 26, COLOR_PERFECT)
+		text_line("Espace : jouer", size.y * 0.52, 24)
+	text_line("Calibration : %+d ms   (Maj + ← → pour ajuster)" % roundi(offset * 1000), size.y * 0.84, 18, Color.GRAY)
 	text_line(error_text, size.y * 0.93, 20, COLOR_MISS)
 
 
@@ -426,7 +448,8 @@ func draw_game(size: Vector2) -> void:
 	var center := size / 2
 	for dir in 4:
 		var edge := center + DIRECTIONS[dir] * RING
-		draw_line(edge, center + DIRECTIONS[dir] * note_distance(heard_time() + TRAVEL, size), Color(COLORS[dir], 0.12), 4)
+		draw_line(edge, center + DIRECTIONS[dir] * note_distance(heard_time() + travel, size), Color(COLORS[dir], 0.12), 4)
+	draw_beats(center, size)
 	draw_circle(center, RING, Color("1d2130"))
 	draw_arc(center, RING, 0, TAU, 64, Color("4a5270"), 3, true)
 	for dir in 4:
@@ -439,12 +462,12 @@ func draw_game(size: Vector2) -> void:
 	for i in range(maxi(next_note - 10, 0), notes.size()):
 		var note: Dictionary = notes[i]
 		var ahead: float = note.t - heard_time()
-		if ahead > TRAVEL:
+		if ahead > travel:
 			break
 		if note.done or ahead < -0.3:
 			continue
 		var place: Vector2 = center + DIRECTIONS[note.dir] * note_distance(note.t, size)
-		var fade := clampf((TRAVEL - ahead) * 6, 0, 1) * clampf(1 + ahead / 0.3, 0, 1)
+		var fade := clampf((travel - ahead) * 6, 0, 1) * clampf(1 + ahead / 0.3, 0, 1)
 		var color := Color("3a4056") if note.missed else COLORS[note.dir]
 		draw_circle(place, 16 + 7 * note.force, Color(color, fade))
 		draw_arrow(place, note.dir, 9, Color(Color("14161f"), fade))
@@ -452,6 +475,19 @@ func draw_game(size: Vector2) -> void:
 	if feedback_age < 0.4:
 		draw_string(ThemeDB.fallback_font, center + Vector2(-RING, 34), feedback, HORIZONTAL_ALIGNMENT_CENTER, RING * 2, 15, feedback_color)
 	draw_string(ThemeDB.fallback_font, Vector2(24, size.y - 24), "Flèches : jouer    Échap : quitter", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color.GRAY)
+
+
+## Un cercle se referme sur celui du joueur à chaque temps, à la vitesse des notes. Il relie les
+## quatre directions : la note la plus proche du centre par rapport à lui est la prochaine.
+func draw_beats(center: Vector2, size: Vector2) -> void:
+	var number := ceili((heard_time() - first_beat) / beat)
+	while first_beat + number * beat < heard_time() + travel:
+		var t := first_beat + number * beat
+		var near := 1 - (t - heard_time()) / travel
+		var strong := posmod(number, 4) == 0  # premier temps de la mesure
+		var color := Color(Color("aab4d8"), (0.55 if strong else 0.3) * minf(near * 3, 1))
+		draw_arc(center, note_distance(t, size), 0, TAU, 96, color, 4 if strong else 2, true)
+		number += 1
 
 
 ## Triangle qui pointe vers le côté `dir`, comme la flèche du clavier.
@@ -482,7 +518,7 @@ func draw_calibrated(size: Vector2) -> void:
 ## Distance au centre : la note touche le cercle à l'instant exact où il faut appuyer.
 ## Même distance dans les quatre directions, donc même vitesse partout.
 func note_distance(t: float, size: Vector2) -> float:
-	return RING + (t - heard_time()) / TRAVEL * (size.y / 2 - RING)
+	return RING + (t - heard_time()) / travel * (size.y / 2 - RING)
 
 
 func draw_results(size: Vector2) -> void:

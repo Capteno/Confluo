@@ -24,9 +24,14 @@ const HIGH_LIMIT := 2500.0
 
 const BAR := 16  # doubles croches par mesure
 const PHRASE := 4  # mesures par phrase
-const DENSITY := 2.3  # notes par seconde, en moyenne
-const MIN_GAP := 0.2  # secondes entre deux notes
-const SYNCOPATION := 0.15  # bonus aux notes hors des temps
+# density : notes par seconde, en moyenne. gap : secondes entre deux notes.
+# syncopation : bonus aux notes hors des temps. grid : cases utilisables (4 = que les temps,
+# 2 = croches, 1 = doubles croches).
+const DIFFICULTIES := {
+	"easy": {"density": 1.2, "gap": 0.4, "syncopation": 0.0, "grid": 2},
+	"normal": {"density": 2.3, "gap": 0.2, "syncopation": 0.15, "grid": 1},
+	"hard": {"density": 3.8, "gap": 0.13, "syncopation": 0.25, "grid": 1},
+}
 const SILENCE := 0.12  # en dessous de cette force, il n'y a pas de son à taper
 const REGISTER_SHARES := [0.28, 0.46, 0.26]  # part visée des notes graves, médium, aiguës
 const SAME_PHRASE := 0.95  # ressemblance à partir de laquelle deux phrases partagent leurs motifs
@@ -52,7 +57,8 @@ var _side := Dir.LEFT  # prochaine direction d'une note médium
 var _flux: Array[PackedFloat32Array] = []  # indexé par ALL, LOW, MID, HIGH
 
 
-## Renvoie { bpm, on_grid, notes: [{ t, force, dir }] }, ou un dictionnaire vide et `error`.
+## Renvoie { bpm, start, on_grid, notes: { easy, normal, hard } } où chaque niveau est une
+## liste de { t, force, dir }, ou un dictionnaire vide et `error`.
 func analyze(stream: AudioStream) -> Dictionary:
 	if not _decode(stream):
 		return {}
@@ -450,22 +456,25 @@ func _make_chart() -> Dictionary:
 	for group in [LOW, MID, HIGH]:
 		registers.append(_step_strength(_flux[group], start, step, bars * BAR))
 
-	var notes := []
-	for note in _compose(strength, registers, step):
-		var time: float = start + note.step * step
-		if time >= 0:
-			notes.append({"t": snappedf(time, 0.0001), "force": snappedf(strength[note.step], 0.01), "dir": note.dir})
+	var notes := {}
+	for level: String in DIFFICULTIES:
+		notes[level] = []
+		for note in _compose(strength, registers, step, DIFFICULTIES[level]):
+			var time: float = start + note.step * step
+			if time >= 0:
+				notes[level].append({"t": snappedf(time, 0.0001), "force": snappedf(strength[note.step], 0.01), "dir": note.dir})
 	var aligned := 0
 	for time in times:
 		var position := (time - start) / step
 		if absf(position - roundf(position)) * step < 0.03:
 			aligned += 1
-	return {"bpm": 60 / beat, "on_grid": float(aligned) / times.size(), "notes": notes}
+	return {"bpm": 60 / beat, "start": start, "on_grid": float(aligned) / times.size(), "notes": notes}
 
 
 ## Renvoie la liste des notes { step, dir }.
-func _compose(strength: PackedFloat64Array, registers: Array[PackedFloat64Array], step: float) -> Array:
-	var gap := maxi(1, ceili(MIN_GAP / step - 1e-6))
+func _compose(strength: PackedFloat64Array, registers: Array[PackedFloat64Array], step: float, rules: Dictionary) -> Array:
+	var gap := maxi(1, ceili(rules.gap / step - 1e-6))
+	_side = Dir.LEFT
 	var bars := strength.size() / BAR
 	var loudness := maxf(_mean(strength), 1e-9)
 	var usual := _balance_registers(strength, registers)
@@ -477,7 +486,7 @@ func _compose(strength: PackedFloat64Array, registers: Array[PackedFloat64Array]
 		# Remet à niveau les passages doux, sinon une intro calme n'aurait aucune note.
 		var level := clampf(_percentile(part, 0.95), 0.2, 1)
 		var energy := clampf(_mean(part) / loudness, 0.6, 1.3)
-		var count := maxi(roundi(DENSITY * BAR * step * energy), 1)
+		var count := maxi(roundi(rules.density * BAR * step * energy), 1)
 		var profile := _average_bar(strength, first, size, level)
 		var motif: Variant = null
 		for other in known:
@@ -487,15 +496,15 @@ func _compose(strength: PackedFloat64Array, registers: Array[PackedFloat64Array]
 			var colors := _register_bars(registers, usual, first, size)
 			motif = {
 				"profile": profile,
-				"a": _directions(_choose_steps(profile, count, gap, false), colors),
-				"b": _directions(_choose_steps(profile, count + 1, gap, true), colors),
+				"a": _directions(_choose_steps(profile, count, gap, rules, false), colors),
+				"b": _directions(_choose_steps(profile, count + 1, gap, rules, true), colors),
 			}
 			known.append(motif)
 		for b in size:
 			var bar := _average_bar(strength, first + b, 1, level)
 			var played: Dictionary = motif.a if b % 2 == 0 else motif.b
 			if b == PHRASE - 1:  # la dernière mesure suit ses propres sons : c'est la variation
-				played = _directions(_choose_steps(bar, count + 1, gap, false),
+				played = _directions(_choose_steps(bar, count + 1, gap, rules, false),
 						_register_bars(registers, usual, first + b, 1))
 			for place: int in played:
 				if bar[place] >= SILENCE:
@@ -513,14 +522,15 @@ func _add_note(notes: Array, note: Dictionary, gap: int, strength: PackedFloat64
 
 
 ## Cases d'une mesure à jouer : les sons forts, avec des appuis et des contretemps.
-func _choose_steps(profile: PackedFloat64Array, count: int, gap: int, syncopated: bool) -> Array[int]:
+func _choose_steps(profile: PackedFloat64Array, count: int, gap: int, rules: Dictionary, syncopated: bool) -> Array[int]:
 	var order := []
 	for i in BAR:
-		if profile[i] < SILENCE:
+		if profile[i] < SILENCE or i % int(rules.grid) != 0:
 			continue
-		var weight := 0.2 if i % 4 == 0 else SYNCOPATION
+		var bonus: float = rules.syncopation
+		var weight := 0.2 if i % 4 == 0 else bonus
 		if syncopated:  # favorise les doubles croches décalées, puis les contretemps
-			weight = 0.0 if i % 4 == 0 else (4 * SYNCOPATION if i % 2 == 1 else 2 * SYNCOPATION)
+			weight = 0.0 if i % 4 == 0 else (4 * bonus if i % 2 == 1 else 2 * bonus)
 		if i == 0:
 			weight = 1.0  # le début de mesure sert de repère
 		order.append([profile[i] + weight, i])
