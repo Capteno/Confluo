@@ -21,8 +21,8 @@ const KEYS := [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN]
 const COLORS: Array[Color] = [Color("5aa9ff"), Color("b48cff"), Color("4de0d0"), Color("ff9f5a")]
 const CLICK_PERIOD := 0.6  # métronome de calibration : 100 BPM
 const COUNT_IN := 4  # clics à écouter avant de taper
-const CALIBRATION_TAPS := 16
-const MIN_TAPS := 10  # en dessous, la mesure n'est pas fiable
+const CALIBRATION_TAPS := 12
+const MIN_TAPS := 8  # en dessous, la mesure n'est pas fiable
 const MAX_SPREAD := 0.04  # irrégularité maximale acceptée, en secondes
 const COLOR_PERFECT := Color("ffd54a")
 const COLOR_GOOD := Color("6fdc8c")
@@ -41,7 +41,9 @@ var beat := 0.0  # durée d'un temps, 0 si inconnue
 var first_beat := 0.0  # début d'une mesure
 var song_time := 0.0
 var music_started := false
-var offset := 0.0  # calibration : délai entre le son envoyé et l'appui du joueur
+var offset := 0.0  # délai entre le son envoyé et la réception de l'appui (son + clavier)
+var sound_delay := 0.0  # délai du son seul : décale l'affichage
+var needs_calibration := true
 
 var perfects := 0
 var goods := 0
@@ -53,6 +55,8 @@ var errors: Array[float] = []
 var result_age := 0.0  # temps depuis l'affichage d'un résultat
 
 var calibration_taps := {}  # numéro du clic -> écart en secondes
+var calibration_visual := false  # deuxième étape, à l'image
+var calibration_sound_tap := 0.0  # résultat de la première étape, au son
 var calibration_ok := false
 var calibration_message := ""
 
@@ -81,6 +85,8 @@ func _ready() -> void:
 	var config := ConfigFile.new()
 	if config.load(SETTINGS) == OK:
 		offset = config.get_value("input", "offset", 0.0)
+		sound_delay = config.get_value("audio", "delay", 0.0)
+		needs_calibration = not config.has_section_key("audio", "delay")
 		level = clampi(config.get_value("game", "level", 1), 0, 2)
 		volume = clampf(config.get_value("audio", "volume", volume), 0, 1)
 	apply_volume()
@@ -217,20 +223,26 @@ func _input(event: InputEvent) -> void:
 		KEY_LEFT, KEY_RIGHT:
 			var way := 1 if event.keycode == KEY_RIGHT else -1
 			if event.shift_pressed:
-				set_offset(offset + 0.005 * way)
+				set_delays(offset, sound_delay + 0.005 * way)
+			elif event.ctrl_pressed:
+				set_delays(offset + 0.005 * way, sound_delay)
 			else:
 				level = clampi(level + way, 0, 2)
 				save_settings()
 
 
-func set_offset(value: float) -> void:
-	offset = clampf(snappedf(value, 0.005), -0.3, 0.3)
+func set_delays(tap: float, sound: float) -> void:
+	offset = clampf(snappedf(tap, 0.005), -0.3, 0.3)
+	sound_delay = clampf(snappedf(sound, 0.005), -0.3, 0.3)
+	needs_calibration = false
 	save_settings()
 
 
 func save_settings() -> void:
 	var config := ConfigFile.new()
 	config.set_value("input", "offset", offset)
+	if not needs_calibration:
+		config.set_value("audio", "delay", sound_delay)
 	config.set_value("game", "level", level)
 	config.set_value("audio", "volume", volume)
 	config.save(SETTINGS)
@@ -249,24 +261,30 @@ func apply_volume() -> void:
 	volume_slider.set_value_no_signal(volume)
 
 
-## Calibration : le joueur tape au rythme d'un métronome. Aucun repère visuel ne suit
-## les clics, sinon il taperait avec les yeux et la mesure serait faussée.
+## Calibration en deux étapes : taper sur un son sans image, puis sur une image sans son.
+## La première mesure le délai du son plus celui du clavier, la seconde celui du clavier.
+## La différence donne le délai du son seul, qui décale l'affichage.
 func start_calibration() -> void:
-	player.stream = make_metronome()
+	start_calibration_step(false)
+
+
+func start_calibration_step(visual: bool) -> void:
+	calibration_visual = visual
+	player.stream = make_metronome(not visual)
 	calibration_taps.clear()
-	song_time = -0.5
+	song_time = -2.0 if visual else -0.5  # le temps de lire la nouvelle consigne
 	music_started = false
 	feedback_age = 1.0
 	state = State.CALIBRATING
 
 
 ## Le clic numéro n (à partir de 1) sonne à n * CLICK_PERIOD.
-func make_metronome() -> AudioStreamWAV:
+func make_metronome(audible: bool) -> AudioStreamWAV:
 	var rate := 44100
 	var clicks := COUNT_IN + CALIBRATION_TAPS
 	var data := PackedByteArray()
 	data.resize(int((clicks + 1) * CLICK_PERIOD * rate) * 2)
-	for n in range(1, clicks + 1):
+	for n in range(1, clicks + 1 if audible else 0):
 		var first := roundi(n * CLICK_PERIOD * rate)
 		var pitch := 1000.0 if n <= COUNT_IN else 1500.0
 		for i in int(0.04 * rate):
@@ -299,9 +317,13 @@ func finish_calibration() -> void:
 	if spread > MAX_SPREAD:
 		calibration_message = "Appuis trop irréguliers pour une mesure fiable"
 		return
-	set_offset(center)
+	if not calibration_visual:
+		calibration_sound_tap = center
+		start_calibration_step(true)
+		return
+	set_delays(calibration_sound_tap, calibration_sound_tap - center)
 	calibration_ok = true
-	calibration_message = "Calibration enregistrée : %+d ms" % roundi(offset * 1000)
+	calibration_message = "Calibration enregistrée"
 
 
 func median(values: Array) -> float:
@@ -356,7 +378,7 @@ func _process(delta: float) -> void:
 		update_time(delta)
 	elif state == State.PLAYING:
 		update_time(delta)
-		while next_note < notes.size() and (notes[next_note].done or heard_time() > notes[next_note].t + GOOD):
+		while next_note < notes.size() and (notes[next_note].done or judged_time() > notes[next_note].t + GOOD):
 			if not notes[next_note].done:
 				miss(notes[next_note])
 			next_note += 1
@@ -385,23 +407,28 @@ func update_time(delta: float) -> void:
 		song_time += delta
 
 
-## Instant du morceau que le joueur entend réellement. Sert au jugement ET à l'affichage :
-## sans cela, les notes passent la ligne avant le son.
+## Instant du morceau que le joueur entend. Sert à l'affichage : les notes touchent le cercle
+## au moment où le son arrive aux oreilles.
 func heard_time() -> float:
+	return song_time - sound_delay
+
+
+## Instant du morceau auquel correspond un appui reçu maintenant.
+func judged_time() -> float:
 	return song_time - offset
 
 
 func hit(dir: int) -> void:
 	var best := -1
 	for i in range(next_note, notes.size()):
-		if notes[i].t > heard_time() + GOOD:
+		if notes[i].t > judged_time() + GOOD:
 			break
-		if not notes[i].done and notes[i].dir == dir and (best < 0 or absf(notes[i].t - heard_time()) < absf(notes[best].t - heard_time())):
+		if not notes[i].done and notes[i].dir == dir and (best < 0 or absf(notes[i].t - judged_time()) < absf(notes[best].t - judged_time())):
 			best = i
-	if best < 0 or absf(notes[best].t - heard_time()) > GOOD:
+	if best < 0 or absf(notes[best].t - judged_time()) > GOOD:
 		combo = 0
 		return
-	var error: float = heard_time() - notes[best].t
+	var error: float = judged_time() - notes[best].t
 	notes[best].done = true
 	feedback_dir = dir
 	errors.append(error)
@@ -466,7 +493,10 @@ func draw_menu(size: Vector2) -> void:
 		text_line("↑  %s  ↓" % songs[selected].get_file().get_basename(), size.y * 0.35, 34)
 		text_line("%s  %s  %s" % ["←" if level > 0 else "   ", LEVEL_NAMES[level], "→" if level < 2 else "   "], size.y * 0.43, 26, COLOR_PERFECT)
 		text_line("Espace : jouer", size.y * 0.52, 24)
-	text_line("Calibration : %+d ms   (Maj + ← → pour ajuster)" % roundi(offset * 1000), size.y * 0.78, 18, Color.GRAY)
+	if needs_calibration:
+		text_line("Nouvelle calibration conseillée : appuie sur C", size.y * 0.78, 18, COLOR_PERFECT)
+	else:
+		text_line("Image : %+d ms (Maj + ← →)     Appuis : %+d ms (Ctrl + ← →)" % [roundi(sound_delay * 1000), roundi(offset * 1000)], size.y * 0.78, 18, Color.GRAY)
 	volume_slider.position = Vector2(size.x / 2 - 20, size.y * 0.85 - volume_slider.size.y / 2)
 	draw_string(ThemeDB.fallback_font, Vector2(0, size.y * 0.85 + 6), "Volume : %d %%" % roundi(volume * 100), HORIZONTAL_ALIGNMENT_RIGHT, size.x / 2 - 40, 18)
 	text_line("Molette ou Page haut / bas, même en jouant", size.y * 0.9, 14, Color.GRAY)
@@ -537,19 +567,31 @@ func draw_arrow(place: Vector2, dir: int, radius: float, color: Color) -> void:
 
 func draw_calibration(size: Vector2) -> void:
 	var pulse := maxf(0.0, 1.0 - feedback_age * 5.0)
-	text_line("Calibration", size.y * 0.2, 48, COLOR_PERFECT)
-	text_line("Écoute les %d premiers clics, puis tape Espace sur chaque clic aigu" % COUNT_IN, size.y * 0.33, 24)
-	text_line("Fie-toi au son, pas à l'écran", size.y * 0.4, 20, Color.GRAY)
-	draw_circle(size * Vector2(0.5, 0.57), 40 + 10 * pulse, Color("2b3044").lerp(COLOR_PERFECT, pulse))
-	text_line("%d / %d" % [calibration_taps.size(), CALIBRATION_TAPS], size.y * 0.76, 30)
-	text_line("Échap : annuler", size.y * 0.93, 18, Color.GRAY)
+	var center := size * Vector2(0.5, 0.63)
+	text_line("Calibration %d / 2" % (2 if calibration_visual else 1), size.y * 0.13, 42, COLOR_PERFECT)
+	if calibration_visual:
+		text_line("Sans son : tape Espace quand le cercle blanc touche celui du centre", size.y * 0.22, 24)
+		text_line("Regarde les %d premiers passages, puis tape" % COUNT_IN, size.y * 0.28, 20, Color.GRAY)
+		for n in range(1, COUNT_IN + CALIBRATION_TAPS + 1):
+			var ahead := n * CLICK_PERIOD - song_time
+			if ahead >= 0 and ahead < 1.5 * CLICK_PERIOD:
+				var color := Color.GRAY if n <= COUNT_IN else Color.WHITE
+				draw_arc(center, 40 + 140 * ahead / CLICK_PERIOD, 0, TAU, 96, Color(color, 1 - ahead / CLICK_PERIOD / 1.5), 4, true)
+	else:
+		text_line("Écoute les %d premiers clics, puis tape Espace sur chaque clic aigu" % COUNT_IN, size.y * 0.22, 24)
+		text_line("Fie-toi au son, pas à l'écran", size.y * 0.28, 20, Color.GRAY)
+	draw_circle(center, 40, Color("2b3044").lerp(COLOR_PERFECT, pulse))
+	draw_string(ThemeDB.fallback_font, center + Vector2(-40, 8), "%d / %d" % [calibration_taps.size(), CALIBRATION_TAPS], HORIZONTAL_ALIGNMENT_CENTER, 80, 20)
+	text_line("Échap : annuler", size.y * 0.97, 18, Color.GRAY)
 
 
 func draw_calibrated(size: Vector2) -> void:
 	text_line("Calibration", size.y * 0.2, 48, COLOR_PERFECT)
 	text_line(calibration_message, size.y * 0.45, 30, COLOR_GOOD if calibration_ok else COLOR_MISS)
-	if not calibration_ok:
-		text_line("Le réglage précédent est conservé : %+d ms" % roundi(offset * 1000), size.y * 0.55, 22, Color.GRAY)
+	if calibration_ok:
+		text_line("Délai du son : %+d ms     Délai du clavier : %+d ms" % [roundi(sound_delay * 1000), roundi((offset - sound_delay) * 1000)], size.y * 0.55, 24)
+	else:
+		text_line("Le réglage précédent est conservé", size.y * 0.55, 22, Color.GRAY)
 	text_line("Espace : menu    C : recommencer", size.y * 0.85, 22)
 
 
@@ -566,7 +608,7 @@ func draw_results(size: Vector2) -> void:
 	if not errors.is_empty():
 		var ms := roundi(mean_error() * 1000)
 		text_line("Écart moyen : %+d ms (%s)" % [ms, "en retard" if ms > 0 else "en avance"], size.y * 0.62, 22)
-		text_line("Calibration conseillée : %+d ms" % roundi((offset + mean_error()) * 1000), size.y * 0.69, 22, Color.GRAY)
+		text_line("Réglage des appuis conseillé : %+d ms" % roundi((offset + mean_error()) * 1000), size.y * 0.69, 22, Color.GRAY)
 	text_line("Espace : menu", size.y * 0.85, 22)
 
 
