@@ -56,6 +56,9 @@ var calibration_taps := {}  # numéro du clic -> écart en secondes
 var calibration_ok := false
 var calibration_message := ""
 
+var volume := 0.5  # position du réglage, de 0 à 1
+var volume_age := 10.0  # temps depuis le dernier changement de volume
+
 var analyzer: SongAnalyzer
 var analysis: Thread
 var analyzed_path := ""
@@ -68,6 +71,7 @@ var feedback_age := 1.0
 @onready var player: AudioStreamPlayer = $Player
 @onready var calibrate_button: Button = $CalibrateButton
 @onready var analyze_button: Button = $AnalyzeButton
+@onready var volume_slider: HSlider = $VolumeSlider
 @onready var file_dialog: FileDialog = $FileDialog
 
 
@@ -78,6 +82,9 @@ func _ready() -> void:
 	if config.load(SETTINGS) == OK:
 		offset = config.get_value("input", "offset", 0.0)
 		level = clampi(config.get_value("game", "level", 1), 0, 2)
+		volume = clampf(config.get_value("audio", "volume", volume), 0, 1)
+	apply_volume()
+	volume_slider.value_changed.connect(set_volume)
 	player.finished.connect(_on_music_finished)
 	calibrate_button.pressed.connect(start_calibration)
 	analyze_button.pressed.connect(file_dialog.popup_centered_ratio)
@@ -162,6 +169,16 @@ func _on_music_finished() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	# Le volume se règle à tout moment, même en jouant.
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			set_volume(volume + 0.05)
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			set_volume(volume - 0.05)
+		return
+	if event is InputEventKey and event.pressed and event.keycode in [KEY_PAGEUP, KEY_PAGEDOWN]:
+		set_volume(volume + (0.05 if event.keycode == KEY_PAGEUP else -0.05))
+		return
 	if not (event is InputEventKey and event.pressed and not event.echo):
 		return
 	if state == State.ANALYZING:
@@ -215,7 +232,21 @@ func save_settings() -> void:
 	var config := ConfigFile.new()
 	config.set_value("input", "offset", offset)
 	config.set_value("game", "level", level)
+	config.set_value("audio", "volume", volume)
 	config.save(SETTINGS)
+
+
+func set_volume(value: float) -> void:
+	volume = clampf(snappedf(value, 0.05), 0, 1)
+	volume_age = 0.0
+	apply_volume()
+	save_settings()
+
+
+func apply_volume() -> void:
+	# Au carré : l'oreille perçoit alors des pas réguliers. 50 % correspond à -12 dB.
+	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(volume * volume, 0.00001)))
+	volume_slider.set_value_no_signal(volume)
 
 
 ## Calibration : le joueur tape au rythme d'un métronome. Aucun repère visuel ne suit
@@ -318,6 +349,7 @@ func start(chart_path: String) -> void:
 func _process(delta: float) -> void:
 	feedback_age += delta
 	result_age += delta
+	volume_age += delta
 	if state == State.ANALYZING and not analysis.is_alive():
 		finish_analysis()
 	if state == State.CALIBRATING:
@@ -334,6 +366,7 @@ func _process(delta: float) -> void:
 			state = State.RESULTS
 	calibrate_button.visible = state == State.MENU
 	analyze_button.visible = state == State.MENU
+	volume_slider.visible = state == State.MENU
 	queue_redraw()
 
 
@@ -419,11 +452,13 @@ func _draw() -> void:
 			draw_calibrated(size)
 		State.ANALYZING:
 			draw_analysis(size)
+	if state != State.MENU and volume_age < 1.5:
+		draw_string(ThemeDB.fallback_font, Vector2(0, size.y - 24), "Volume : %d %%" % roundi(volume * 100), HORIZONTAL_ALIGNMENT_RIGHT, size.x - 24, 18, Color.GRAY)
 
 
 func draw_menu(size: Vector2) -> void:
-	analyze_button.position = Vector2((size.x - analyze_button.size.x) / 2, size.y * 0.6)
-	calibrate_button.position = Vector2((size.x - calibrate_button.size.x) / 2, size.y * 0.71)
+	analyze_button.position = Vector2((size.x - analyze_button.size.x) / 2, size.y * 0.57)
+	calibrate_button.position = Vector2((size.x - calibrate_button.size.x) / 2, size.y * 0.66)
 	text_line("RhythmDancer", size.y * 0.2, 56, COLOR_PERFECT)
 	if songs.is_empty():
 		text_line("Analyse une musique pour commencer", size.y * 0.42, 28)
@@ -431,8 +466,11 @@ func draw_menu(size: Vector2) -> void:
 		text_line("↑  %s  ↓" % songs[selected].get_file().get_basename(), size.y * 0.35, 34)
 		text_line("%s  %s  %s" % ["←" if level > 0 else "   ", LEVEL_NAMES[level], "→" if level < 2 else "   "], size.y * 0.43, 26, COLOR_PERFECT)
 		text_line("Espace : jouer", size.y * 0.52, 24)
-	text_line("Calibration : %+d ms   (Maj + ← → pour ajuster)" % roundi(offset * 1000), size.y * 0.84, 18, Color.GRAY)
-	text_line(error_text, size.y * 0.93, 20, COLOR_MISS)
+	text_line("Calibration : %+d ms   (Maj + ← → pour ajuster)" % roundi(offset * 1000), size.y * 0.78, 18, Color.GRAY)
+	volume_slider.position = Vector2(size.x / 2 - 20, size.y * 0.85 - volume_slider.size.y / 2)
+	draw_string(ThemeDB.fallback_font, Vector2(0, size.y * 0.85 + 6), "Volume : %d %%" % roundi(volume * 100), HORIZONTAL_ALIGNMENT_RIGHT, size.x / 2 - 40, 18)
+	text_line("Molette ou Page haut / bas, même en jouant", size.y * 0.9, 14, Color.GRAY)
+	text_line(error_text, size.y * 0.96, 20, COLOR_MISS)
 
 
 func draw_analysis(size: Vector2) -> void:

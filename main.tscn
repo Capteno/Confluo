@@ -23,3 +23,11 @@ file_mode = 0
 access = 2
 use_native_dialog = true
 filters = PackedStringArray("*.mp3,*.ogg,*.wav;Musiques")
+
+[node name="VolumeSlider" type="HSlider" parent="."]
+offset_right = 180.0
+offset_bottom = 24.0
+focus_mode = 0
+max_value = 1.0
+step = 0.05
+scrollable = false
