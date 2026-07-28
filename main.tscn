@@ -4,6 +4,7 @@
 [ext_resource type="Script" path="res://background.gd" id="2"]
 [ext_resource type="Shader" path="res://background.gdshader" id="3"]
 [ext_resource type="Script" path="res://effects.gd" id="4"]
+[ext_resource type="Script" path="res://core.gd" id="6"]
 
 [sub_resource type="ShaderMaterial" id="5"]
 shader = ExtResource("3")
@@ -19,6 +20,10 @@ script = ExtResource("2")
 show_behind_parent = true
 material = SubResource("5")
 mouse_filter = 2
+
+[node name="Core" type="Node2D" parent="."]
+show_behind_parent = true
+script = ExtResource("6")
 
 [node name="Effects" type="Node2D" parent="."]
 script = ExtResource("4")
