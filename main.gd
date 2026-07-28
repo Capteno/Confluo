@@ -488,36 +488,36 @@ func _draw() -> void:
 		State.ANALYZING:
 			draw_analysis(size)
 	if state != State.MENU and volume_age < 1.5:
-		draw_string(ThemeDB.fallback_font, Vector2(0, size.y - 24), "Volume : %d %%" % roundi(volume * 100), HORIZONTAL_ALIGNMENT_RIGHT, size.x - 24, 18, Color.GRAY)
+		draw_string(ThemeDB.fallback_font, Vector2(0, size.y - 24), "Volume : %d %%" % roundi(volume * 100), HORIZONTAL_ALIGNMENT_RIGHT, size.x - 24, 14, Color.GRAY)
 
 
 func draw_menu(size: Vector2) -> void:
 	analyze_button.position = Vector2((size.x - analyze_button.size.x) / 2, size.y * 0.57)
 	calibrate_button.position = Vector2((size.x - calibrate_button.size.x) / 2, size.y * 0.66)
-	text_line("RhythmDancer", size.y * 0.2, 56, COLOR_PERFECT)
+	text_line("RhythmDancer", size.y * 0.2, 45, COLOR_PERFECT)
 	if songs.is_empty():
-		text_line("Analyse une musique pour commencer", size.y * 0.42, 28)
+		text_line("Analyse une musique pour commencer", size.y * 0.42, 22)
 	else:
-		text_line("↑  %s  ↓" % songs[selected].get_file().get_basename(), size.y * 0.35, 34)
-		text_line("%s  %s  %s" % ["←" if level > 0 else "   ", LEVEL_NAMES[level], "→" if level < 2 else "   "], size.y * 0.43, 26, COLOR_PERFECT)
-		text_line("Espace : jouer", size.y * 0.52, 24)
+		text_line("↑  %s  ↓" % songs[selected].get_file().get_basename(), size.y * 0.35, 27)
+		text_line("%s  %s  %s" % ["←" if level > 0 else "   ", LEVEL_NAMES[level], "→" if level < 2 else "   "], size.y * 0.43, 21, COLOR_PERFECT)
+		text_line("Espace : jouer", size.y * 0.52, 19)
 	if needs_calibration:
-		text_line("Nouvelle calibration conseillée : appuie sur C", size.y * 0.78, 18, COLOR_PERFECT)
+		text_line("Nouvelle calibration conseillée : appuie sur C", size.y * 0.78, 14, COLOR_PERFECT)
 	else:
-		text_line("Image : %+d ms (Maj + ← →)     Appuis : %+d ms (Ctrl + ← →)" % [roundi(sound_delay * 1000), roundi(offset * 1000)], size.y * 0.78, 18, Color.GRAY)
+		text_line("Image : %+d ms (Maj + ← →)     Appuis : %+d ms (Ctrl + ← →)" % [roundi(sound_delay * 1000), roundi(offset * 1000)], size.y * 0.78, 14, Color.GRAY)
 	volume_slider.position = Vector2(size.x / 2 - 20, size.y * 0.85 - volume_slider.size.y / 2)
-	draw_string(ThemeDB.fallback_font, Vector2(0, size.y * 0.85 + 6), "Volume : %d %%" % roundi(volume * 100), HORIZONTAL_ALIGNMENT_RIGHT, size.x / 2 - 40, 18)
-	text_line("Molette ou Page haut / bas, même en jouant", size.y * 0.9, 14, Color.GRAY)
-	text_line(error_text, size.y * 0.96, 20, COLOR_MISS)
+	draw_string(ThemeDB.fallback_font, Vector2(0, size.y * 0.85 + 6), "Volume : %d %%" % roundi(volume * 100), HORIZONTAL_ALIGNMENT_RIGHT, size.x / 2 - 40, 14)
+	text_line("Molette ou Page haut / bas, même en jouant", size.y * 0.9, 13, Color.GRAY)
+	text_line(error_text, size.y * 0.96, 16, COLOR_MISS)
 
 
 func draw_analysis(size: Vector2) -> void:
-	text_line("Analyse en cours", size.y * 0.35, 40, COLOR_PERFECT)
-	text_line(analyzed_path.get_file(), size.y * 0.45, 22)
+	text_line("Analyse en cours", size.y * 0.35, 32, COLOR_PERFECT)
+	text_line(analyzed_path.get_file(), size.y * 0.45, 18)
 	var bar := Rect2(size.x * 0.3, size.y * 0.55, size.x * 0.4, 14)
 	draw_rect(bar, Color("2b3044"))
 	draw_rect(Rect2(bar.position, Vector2(bar.size.x * analyzer.progress, bar.size.y)), COLOR_PERFECT)
-	text_line("Échap : annuler", size.y * 0.93, 18, Color.GRAY)
+	text_line("Échap : annuler", size.y * 0.93, 14, Color.GRAY)
 
 
 func draw_game(size: Vector2) -> void:
@@ -544,10 +544,10 @@ func draw_game(size: Vector2) -> void:
 		draw_circle(place, NOTE_RADIUS, Color(color, fade), true, -1, true)
 		draw_arrow(place, note.dir, 9, Color(Color("14161f"), fade))
 	var pulse := pow(maxf(0.0, 1.0 - feedback_age * 4.0), 2)
-	draw_string(ThemeDB.fallback_font, center + Vector2(-RING, 9 + 3 * pulse), str(combo), HORIZONTAL_ALIGNMENT_CENTER, RING * 2, 32 + roundi(12 * pulse))
+	draw_string(ThemeDB.fallback_font, center + Vector2(-RING, 9 + 3 * pulse), str(combo), HORIZONTAL_ALIGNMENT_CENTER, RING * 2, roundi((27 + 10 * pulse) * (1.0 if combo < 100 else 0.75)))
 	if feedback_age < 0.4:
-		draw_string(ThemeDB.fallback_font, center + Vector2(-RING, 28), feedback, HORIZONTAL_ALIGNMENT_CENTER, RING * 2, 15, feedback_color)
-	draw_string(ThemeDB.fallback_font, Vector2(24, size.y - 24), "Flèches : jouer    Échap : quitter", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color.GRAY)
+		draw_string(ThemeDB.fallback_font, center + Vector2(-RING, 28), feedback, HORIZONTAL_ALIGNMENT_CENTER, RING * 2, 12, feedback_color)
+	draw_string(ThemeDB.fallback_font, Vector2(24, size.y - 24), "Flèches : jouer    Échap : quitter", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.GRAY)
 
 
 ## Un cercle se referme sur celui du joueur à chaque temps, à la vitesse des notes. Il relie les
@@ -580,31 +580,31 @@ func draw_arrow(place: Vector2, dir: int, radius: float, color: Color) -> void:
 func draw_calibration(size: Vector2) -> void:
 	var pulse := maxf(0.0, 1.0 - feedback_age * 5.0)
 	var center := size * Vector2(0.5, 0.63)
-	text_line("Calibration %d / 2" % (2 if calibration_visual else 1), size.y * 0.13, 42, COLOR_PERFECT)
+	text_line("Calibration %d / 2" % (2 if calibration_visual else 1), size.y * 0.13, 34, COLOR_PERFECT)
 	if calibration_visual:
-		text_line("Sans son : tape Espace quand le cercle blanc touche celui du centre", size.y * 0.22, 24)
-		text_line("Regarde les %d premiers passages, puis tape" % COUNT_IN, size.y * 0.28, 20, Color.GRAY)
+		text_line("Sans son : tape Espace quand le cercle blanc touche celui du centre", size.y * 0.22, 19)
+		text_line("Regarde les %d premiers passages, puis tape" % COUNT_IN, size.y * 0.28, 16, Color.GRAY)
 		for n in range(1, COUNT_IN + CALIBRATION_TAPS + 1):
 			var ahead := n * CLICK_PERIOD - song_time
 			if ahead >= 0 and ahead < 1.5 * CLICK_PERIOD:
 				var color := Color.GRAY if n <= COUNT_IN else Color.WHITE
 				draw_arc(center, 40 + 140 * ahead / CLICK_PERIOD, 0, TAU, 96, Color(color, 1 - ahead / CLICK_PERIOD / 1.5), 4, true)
 	else:
-		text_line("Écoute les %d premiers clics, puis tape Espace sur chaque clic aigu" % COUNT_IN, size.y * 0.22, 24)
-		text_line("Fie-toi au son, pas à l'écran", size.y * 0.28, 20, Color.GRAY)
+		text_line("Écoute les %d premiers clics, puis tape Espace sur chaque clic aigu" % COUNT_IN, size.y * 0.22, 19)
+		text_line("Fie-toi au son, pas à l'écran", size.y * 0.28, 16, Color.GRAY)
 	draw_circle(center, 40, Color("2b3044").lerp(COLOR_PERFECT, pulse))
-	draw_string(ThemeDB.fallback_font, center + Vector2(-40, 8), "%d / %d" % [calibration_taps.size(), CALIBRATION_TAPS], HORIZONTAL_ALIGNMENT_CENTER, 80, 20)
-	text_line("Échap : annuler", size.y * 0.97, 18, Color.GRAY)
+	draw_string(ThemeDB.fallback_font, center + Vector2(-40, 8), "%d / %d" % [calibration_taps.size(), CALIBRATION_TAPS], HORIZONTAL_ALIGNMENT_CENTER, 80, 15)
+	text_line("Échap : annuler", size.y * 0.97, 14, Color.GRAY)
 
 
 func draw_calibrated(size: Vector2) -> void:
-	text_line("Calibration", size.y * 0.2, 48, COLOR_PERFECT)
-	text_line(calibration_message, size.y * 0.45, 30, COLOR_GOOD if calibration_ok else COLOR_MISS)
+	text_line("Calibration", size.y * 0.2, 38, COLOR_PERFECT)
+	text_line(calibration_message, size.y * 0.45, 24, COLOR_GOOD if calibration_ok else COLOR_MISS)
 	if calibration_ok:
-		text_line("Délai du son : %+d ms     Délai du clavier : %+d ms" % [roundi(sound_delay * 1000), roundi((offset - sound_delay) * 1000)], size.y * 0.55, 24)
+		text_line("Délai du son : %+d ms     Délai du clavier : %+d ms" % [roundi(sound_delay * 1000), roundi((offset - sound_delay) * 1000)], size.y * 0.55, 19)
 	else:
-		text_line("Le réglage précédent est conservé", size.y * 0.55, 22, Color.GRAY)
-	text_line("Espace : menu    C : recommencer", size.y * 0.85, 22)
+		text_line("Le réglage précédent est conservé", size.y * 0.55, 18, Color.GRAY)
+	text_line("Espace : menu    C : recommencer", size.y * 0.85, 18)
 
 
 ## Distance au centre : la note touche le cercle à l'instant exact où il faut appuyer.
@@ -614,15 +614,21 @@ func note_distance(t: float, size: Vector2) -> float:
 
 
 func draw_results(size: Vector2) -> void:
-	text_line("Résultat", size.y * 0.2, 48, COLOR_PERFECT)
-	text_line("Parfait %d    Bien %d    Raté %d" % [perfects, goods, misses], size.y * 0.4, 30)
-	text_line("Meilleur combo : %d / %d" % [best_combo, notes.size()], size.y * 0.5, 26)
+	text_line("Résultat", size.y * 0.2, 38, COLOR_PERFECT)
+	text_line("Parfait %d    Bien %d    Raté %d" % [perfects, goods, misses], size.y * 0.4, 24)
+	text_line("Meilleur combo : %d / %d" % [best_combo, notes.size()], size.y * 0.5, 21)
 	if not errors.is_empty():
 		var ms := roundi(mean_error() * 1000)
-		text_line("Écart moyen : %+d ms (%s)" % [ms, "en retard" if ms > 0 else "en avance"], size.y * 0.62, 22)
-		text_line("Réglage des appuis conseillé : %+d ms" % roundi((offset + mean_error()) * 1000), size.y * 0.69, 22, Color.GRAY)
-	text_line("Espace : menu", size.y * 0.85, 22)
+		text_line("Écart moyen : %+d ms (%s)" % [ms, "en retard" if ms > 0 else "en avance"], size.y * 0.62, 18)
+		text_line("Réglage des appuis conseillé : %+d ms" % roundi((offset + mean_error()) * 1000), size.y * 0.69, 18, Color.GRAY)
+	text_line("Espace : menu", size.y * 0.85, 18)
 
 
 func text_line(text: String, y: float, font_size: int, color := Color.WHITE) -> void:
-	draw_string(ThemeDB.fallback_font, Vector2(0, y), text, HORIZONTAL_ALIGNMENT_CENTER, get_viewport_rect().size.x, font_size, color)
+	var font := ThemeDB.fallback_font
+	var width := get_viewport_rect().size.x
+	# Un texte trop long, comme certains titres, rétrécit pour tenir dans l'écran.
+	var needed := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	if needed > width - 80:
+		font_size = maxi(12, floori(font_size * (width - 80) / needed))
+	draw_string(font, Vector2(0, y), text, HORIZONTAL_ALIGNMENT_CENTER, width, font_size, color)
