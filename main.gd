@@ -24,6 +24,7 @@ const COUNT_IN := 4  # clics à écouter avant de taper
 const CALIBRATION_TAPS := 12
 const MIN_TAPS := 8  # en dessous, la mesure n'est pas fiable
 const MAX_SPREAD := 0.04  # irrégularité maximale acceptée, en secondes
+const MILESTONE := 25  # la série est fêtée tous les 25 appuis réussis
 const COLOR_PERFECT := Color("ffd54a")
 const COLOR_GOOD := Color("6fdc8c")
 const COLOR_MISS := Color("ff6b6b")
@@ -76,6 +77,8 @@ var feedback_age := 1.0
 @onready var calibrate_button: Button = $CalibrateButton
 @onready var analyze_button: Button = $AnalyzeButton
 @onready var volume_slider: HSlider = $VolumeSlider
+@onready var background := $Background
+@onready var effects := $Effects
 @onready var file_dialog: FileDialog = $FileDialog
 
 
@@ -364,6 +367,7 @@ func start(chart_path: String) -> void:
 	combo = 0
 	best_combo = 0
 	errors.clear()
+	effects.clear()
 	feedback_age = 1.0
 	state = State.PLAYING
 
@@ -372,6 +376,8 @@ func _process(delta: float) -> void:
 	feedback_age += delta
 	result_age += delta
 	volume_age += delta
+	background.delay = sound_delay
+	background.combo = combo if state == State.PLAYING else 0
 	if state == State.ANALYZING and not analysis.is_alive():
 		finish_analysis()
 	if state == State.CALIBRATING:
@@ -440,6 +446,15 @@ func hit(dir: int) -> void:
 	else:
 		goods += 1
 		show_feedback("Bien", COLOR_GOOD)
+	celebrate(dir, 16 if absf(error) <= PERFECT else 7)
+
+
+## Éclats du côté touché ; tous les MILESTONE appuis réussis, ils partent des quatre côtés.
+func celebrate(dir: int, count: int) -> void:
+	var center := get_viewport_rect().size / 2
+	for d in 4:
+		if d == dir or combo % MILESTONE == 0:
+			effects.burst(center + DIRECTIONS[d] * RING, DIRECTIONS[d], COLORS[d], count)
 
 
 ## Une note ratée devient grise, sans flash : un signal à cet instant ressemblerait
@@ -465,7 +480,6 @@ func mean_error() -> float:
 
 func _draw() -> void:
 	var size := get_viewport_rect().size
-	draw_rect(Rect2(Vector2.ZERO, size), Color("14161f"))
 	match state:
 		State.MENU:
 			draw_menu(size)
@@ -518,12 +532,12 @@ func draw_game(size: Vector2) -> void:
 		var edge := center + DIRECTIONS[dir] * RING
 		draw_line(edge, center + DIRECTIONS[dir] * note_distance(heard_time() + travel, size), Color(COLORS[dir], 0.12), 4)
 	draw_beats(center, size)
-	draw_circle(center, RING, Color("1d2130"))
+	var pulse := maxf(0.0, 1.0 - feedback_age * 4.0)
+	draw_circle(center, RING, Color("1d2130").lerp(COLORS[feedback_dir], 0.3 * pulse * pulse))
 	draw_arc(center, RING, 0, TAU, 64, Color("4a5270"), 3, true)
 	for dir in 4:
 		draw_arrow(center + DIRECTIONS[dir] * RING, dir, 13, COLORS[dir])
 	# Seul un appui réussi allume le cercle, du côté de la note.
-	var pulse := maxf(0.0, 1.0 - feedback_age * 4.0)
 	if pulse > 0:
 		var angle := DIRECTIONS[feedback_dir].angle()
 		draw_arc(center, RING + 6 * pulse, angle - PI / 4, angle + PI / 4, 24, Color(feedback_color, pulse), 10, true)
@@ -537,9 +551,15 @@ func draw_game(size: Vector2) -> void:
 		var place: Vector2 = center + DIRECTIONS[note.dir] * note_distance(note.t, size)
 		var fade := clampf((travel - ahead) * 6, 0, 1) * clampf(1 + ahead / 0.3, 0, 1)
 		var color := Color("3a4056") if note.missed else COLORS[note.dir]
-		draw_circle(place, 16 + 7 * note.force, Color(color, fade))
+		var radius: float = 16 + 7 * note.force
+		if not note.missed:  # traînée derrière la note
+			var tail: Vector2 = DIRECTIONS[note.dir] * radius
+			var side := tail.orthogonal() * 0.8
+			draw_polygon(PackedVector2Array([place + side, place + tail * 2.6, place - side]),
+					PackedColorArray([Color(color, 0.35 * fade), Color(color, 0), Color(color, 0.35 * fade)]))
+		draw_circle(place, radius, Color(color, fade), true, -1, true)
 		draw_arrow(place, note.dir, 9, Color(Color("14161f"), fade))
-	draw_string(ThemeDB.fallback_font, center + Vector2(-RING, 12), str(combo), HORIZONTAL_ALIGNMENT_CENTER, RING * 2, 34)
+	draw_string(ThemeDB.fallback_font, center + Vector2(-RING, 12), str(combo), HORIZONTAL_ALIGNMENT_CENTER, RING * 2, 34 + roundi(6 * pulse))
 	if feedback_age < 0.4:
 		draw_string(ThemeDB.fallback_font, center + Vector2(-RING, 34), feedback, HORIZONTAL_ALIGNMENT_CENTER, RING * 2, 15, feedback_color)
 	draw_string(ThemeDB.fallback_font, Vector2(24, size.y - 24), "Flèches : jouer    Échap : quitter", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color.GRAY)
