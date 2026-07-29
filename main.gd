@@ -67,7 +67,7 @@ var calibration_visual := false  # deuxième étape, à l'image
 var calibration_sound_tap := 0.0  # résultat de la première étape, au son
 var calibration_playing := false
 var calibration_ok := false
-var calibration_in_game := false  # lancée depuis la pause
+var calibration_in_game := false  # ouverte depuis la pause
 var calibration_message := ""
 
 var volume := 0.5  # position du réglage, de 0 à 1
@@ -209,12 +209,13 @@ func _input(event: InputEvent) -> void:
 		hit(KEYS.find(event.keycode))
 
 
-func open_main_menu() -> void:
+func open_main_menu(focus := "Jouer") -> void:
 	state = State.MENU
 	var items := [
 		Menu.button("Analyser une musique", file_dialog.popup_centered_ratio),
-		Menu.button("Calibrer", start_calibration),
 		volume_item(),
+		Menu.button("Calibrage", open_calibration_menu.bind(false)),
+		Menu.button("Quitter", get_tree().quit),
 	]
 	if not songs.is_empty():
 		items = [
@@ -224,7 +225,7 @@ func open_main_menu() -> void:
 					func(way: int) -> bool: return level + way in [0, 1, 2], play_selected),
 			Menu.button("Jouer", play_selected),
 		] + items
-	menu.open("RhythmDancer", [], items, {"selected": 0 if songs.is_empty() else 2})
+	menu.open("RhythmDancer", [], items, {"focus": focus})
 
 
 func volume_item() -> Dictionary:
@@ -256,19 +257,30 @@ func pause() -> void:
 	open_pause_menu()
 
 
-func open_pause_menu() -> void:
+func open_pause_menu(focus := "Reprendre") -> void:
 	state = State.PAUSED
-	var free := func(_way: int) -> bool: return true
 	menu.open("Pause", [], [
 		Menu.button("Reprendre", resume),
 		volume_item(),
+		Menu.button("Calibrage", open_calibration_menu.bind(true)),
+		Menu.button("Quitter le morceau", open_main_menu),
+	], {"cancel": resume, "focus": focus})
+
+
+## Le même réglage depuis l'accueil et depuis la pause.
+func open_calibration_menu(in_game: bool) -> void:
+	calibration_in_game = in_game
+	state = State.PAUSED if in_game else State.MENU
+	var free := func(_way: int) -> bool: return true
+	var back := open_pause_menu.bind("Calibrage") if in_game else open_main_menu.bind("Calibrage")
+	menu.open("Calibrage", [], [
+		Menu.button("Calibrer", start_calibration),
 		Menu.choice(func() -> String: return "Délai du son : %+d ms" % roundi(sound_delay * 1000),
 				func(way: int) -> void: set_delays(offset + 0.005 * way, sound_delay + 0.005 * way), free),
 		Menu.choice(func() -> String: return "Délai du clavier : %+d ms" % roundi((offset - sound_delay) * 1000),
 				func(way: int) -> void: set_delays(offset + 0.005 * way, sound_delay), free),
-		Menu.button("Recalibrer", start_calibration),
-		Menu.button("Quitter le morceau", open_main_menu),
-	], {"cancel": resume})
+		Menu.button("Retour", back),
+	], {"cancel": back})
 
 
 ## Reprend un peu avant la pause, sans musique : le joueur revoit arriver les notes, puis la
@@ -338,20 +350,14 @@ func apply_volume() -> void:
 ## La première mesure le délai du son plus celui du clavier, la seconde celui du clavier.
 ## La différence donne le délai du son seul, qui décale l'affichage.
 func start_calibration() -> void:
-	if state in [State.MENU, State.PAUSED]:
-		calibration_in_game = state == State.PAUSED
 	stage = 0.0
 	menu.open("", [], [Menu.button("Annuler", leave_calibration)], {"top": 0.9, "keyboard": false, "cancel": leave_calibration})
 	start_calibration_step(false)
 
 
-## Revient là d'où la calibration a été lancée.
 func leave_calibration() -> void:
 	player.stop()
-	if calibration_in_game:
-		open_pause_menu()
-	else:
-		open_main_menu()
+	open_calibration_menu(calibration_in_game)
 
 
 func start_calibration_step(visual: bool) -> void:
