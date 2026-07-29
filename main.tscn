@@ -5,6 +5,7 @@
 [ext_resource type="Shader" path="res://background.gdshader" id="3"]
 [ext_resource type="Script" path="res://effects.gd" id="4"]
 [ext_resource type="Script" path="res://core.gd" id="6"]
+[ext_resource type="Script" path="res://menu.gd" id="7"]
 
 [sub_resource type="ShaderMaterial" id="5"]
 shader = ExtResource("3")
@@ -30,15 +31,8 @@ script = ExtResource("4")
 
 [node name="Player" type="AudioStreamPlayer" parent="."]
 
-[node name="CalibrateButton" type="Button" parent="."]
-focus_mode = 0
-theme_override_font_sizes/font_size = 17
-text = "Calibrer (C)"
-
-[node name="AnalyzeButton" type="Button" parent="."]
-focus_mode = 0
-theme_override_font_sizes/font_size = 18
-text = "Analyser une musique (A)"
+[node name="Menu" type="Node2D" parent="."]
+script = ExtResource("7")
 
 [node name="FileDialog" type="FileDialog" parent="."]
 title = "Choisir une musique"
@@ -46,11 +40,3 @@ file_mode = 0
 access = 2
 use_native_dialog = true
 filters = PackedStringArray("*.mp3,*.ogg,*.wav;Musiques")
-
-[node name="VolumeSlider" type="HSlider" parent="."]
-offset_right = 180.0
-offset_bottom = 24.0
-focus_mode = 0
-max_value = 1.0
-step = 0.05
-scrollable = false

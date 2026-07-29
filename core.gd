@@ -34,7 +34,8 @@ func absorb(dir: int, strength: float) -> void:
 
 
 func _process(delta: float) -> void:
-	visible = game.state == game.State.PLAYING
+	visible = game.stage > 0
+	modulate.a = game.stage_fade()
 	var step := minf(delta, 0.03) / 4
 	for d in 4:
 		for i in 4:
@@ -46,7 +47,8 @@ func _process(delta: float) -> void:
 
 
 func _draw() -> void:
-	draw_set_transform(get_viewport_rect().size / 2)
+	# Le centre se déploie en apparaissant, et se replie en disparaissant.
+	draw_set_transform(get_viewport_rect().size / 2, 0, Vector2.ONE * (0.7 + 0.3 * game.stage_fade()))
 	draw_heart()
 	draw_targets()
 

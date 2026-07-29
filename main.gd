@@ -3,7 +3,9 @@ extends Node2D
 ## appuyer sur la flèche du côté d'où elles arrivent. SongAnalyzer crée les notes à partir
 ## de n'importe quelle musique.
 
-enum State { MENU, PLAYING, RESULTS, CALIBRATING, CALIBRATED, ANALYZING }
+enum State { MENU, PLAYING, RESULTS, CALIBRATING, CALIBRATED, ANALYZING, PAUSED }
+
+const Menu := preload("res://menu.gd")
 
 const BUILTIN_SONGS := "res://songs"
 const USER_SONGS := "user://songs"
@@ -11,6 +13,7 @@ const SETTINGS := "user://settings.cfg"
 const PERFECT := 0.07  # tolérance en secondes
 const GOOD := 0.15
 const LEAD_IN := 2.0  # silence avant la musique, le temps de voir arriver les notes
+const RESUME_LEAD := 1.5  # élan avant que la musique reparte après une pause
 const LEVELS := ["easy", "normal", "hard"]
 const LEVEL_NAMES := ["Facile", "Normal", "Difficile"]
 const LEVEL_TRAVEL := [1.6, 1.3, 1.1]  # temps de trajet d'une note jusqu'au cercle
@@ -42,6 +45,12 @@ var beat := 0.0  # durée d'un temps, 0 si inconnue
 var first_beat := 0.0  # début d'une mesure
 var song_time := 0.0
 var music_started := false
+var music_from := 0.0  # position d'où la musique démarre ou reprend
+var ending := false  # le morceau est fini, le centre disparaît
+var stage := 0.0  # présence du terrain de jeu : 0 absent, 1 en place
+var stage_speed := 1.0
+var paused_time := 0.0
+var paused_stream: AudioStream
 var offset := 0.0  # délai entre le son envoyé et la réception de l'appui (son + clavier)
 var sound_delay := 0.0  # délai du son seul : décale l'affichage
 var needs_calibration := true
@@ -53,12 +62,12 @@ var combo := 0
 var best_combo := 0
 var errors: Array[float] = []
 
-var result_age := 0.0  # temps depuis l'affichage d'un résultat
-
 var calibration_taps := {}  # numéro du clic -> écart en secondes
 var calibration_visual := false  # deuxième étape, à l'image
 var calibration_sound_tap := 0.0  # résultat de la première étape, au son
+var calibration_playing := false
 var calibration_ok := false
+var calibration_in_game := false  # lancée depuis la pause
 var calibration_message := ""
 
 var volume := 0.5  # position du réglage, de 0 à 1
@@ -73,9 +82,7 @@ var feedback_color := Color.WHITE
 var feedback_age := 1.0
 
 @onready var player: AudioStreamPlayer = $Player
-@onready var calibrate_button: Button = $CalibrateButton
-@onready var analyze_button: Button = $AnalyzeButton
-@onready var volume_slider: HSlider = $VolumeSlider
+@onready var menu: Menu = $Menu
 @onready var background := $Background
 @onready var effects := $Effects
 @onready var core := $Core
@@ -93,12 +100,10 @@ func _ready() -> void:
 		level = clampi(config.get_value("game", "level", 1), 0, 2)
 		volume = clampf(config.get_value("audio", "volume", volume), 0, 1)
 	apply_volume()
-	volume_slider.value_changed.connect(set_volume)
 	player.finished.connect(_on_music_finished)
-	calibrate_button.pressed.connect(start_calibration)
-	analyze_button.pressed.connect(file_dialog.popup_centered_ratio)
 	file_dialog.file_selected.connect(analyze_file)
 	get_window().files_dropped.connect(func(files: PackedStringArray) -> void: analyze_file(files[0]))
+	open_main_menu()
 
 
 func _exit_tree() -> void:
@@ -133,12 +138,18 @@ func analyze_file(path: String) -> void:
 	analysis = Thread.new()
 	analysis.start(analyzer.analyze.bind(stream))
 	state = State.ANALYZING
+	var stop := func() -> void: analyzer.cancelled = true
+	menu.open("", [], [Menu.button("Annuler", stop)], {"top": 0.72, "cancel": stop})
 
 
 func finish_analysis() -> void:
 	var chart: Dictionary = analysis.wait_to_finish()
 	analysis = null
-	state = State.MENU
+	save_analysis(chart)
+	open_main_menu()
+
+
+func save_analysis(chart: Dictionary) -> void:
 	if chart.is_empty():
 		error_text = analyzer.error  # vide si le joueur a annulé
 		return
@@ -172,7 +183,6 @@ func load_stream(path: String) -> AudioStream:
 
 
 func _on_music_finished() -> void:
-	result_age = 0.0
 	if state == State.CALIBRATING:
 		finish_calibration()
 
@@ -185,53 +195,114 @@ func _input(event: InputEvent) -> void:
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			set_volume(volume - 0.05)
 		return
-	if event is InputEventKey and event.pressed and event.keycode in [KEY_PAGEUP, KEY_PAGEDOWN]:
+	if not (event is InputEventKey and event.pressed):
+		return
+	if event.keycode in [KEY_PAGEUP, KEY_PAGEDOWN]:
 		set_volume(volume + (0.05 if event.keycode == KEY_PAGEUP else -0.05))
+	elif event.echo:
 		return
-	if not (event is InputEventKey and event.pressed and not event.echo):
+	elif state == State.CALIBRATING and event.keycode == KEY_SPACE:
+		calibration_tap()
+	elif state == State.PLAYING and event.keycode == KEY_ESCAPE:
+		pause()
+	elif state == State.PLAYING and KEYS.has(event.keycode):
+		hit(KEYS.find(event.keycode))
+
+
+func open_main_menu() -> void:
+	state = State.MENU
+	var items := [
+		Menu.button("Analyser une musique", file_dialog.popup_centered_ratio),
+		Menu.button("Calibrer", start_calibration),
+		volume_item(),
+	]
+	if not songs.is_empty():
+		items = [
+			Menu.choice(func() -> String: return songs[selected].get_file().get_basename(), change_song,
+					func(_way: int) -> bool: return songs.size() > 1, play_selected),
+			Menu.choice(func() -> String: return LEVEL_NAMES[level], change_level,
+					func(way: int) -> bool: return level + way in [0, 1, 2], play_selected),
+			Menu.button("Jouer", play_selected),
+		] + items
+	menu.open("RhythmDancer", [], items, {"selected": 0 if songs.is_empty() else 2})
+
+
+func volume_item() -> Dictionary:
+	return Menu.slider("Volume", func() -> float: return volume, set_volume)
+
+
+func change_song(way: int) -> void:
+	selected = posmod(selected + way, songs.size())
+
+
+func change_level(way: int) -> void:
+	level += way
+	save_settings()
+
+
+func play_selected() -> void:
+	start(songs[selected])
+
+
+func pause() -> void:
+	if ending:
 		return
-	if state == State.ANALYZING:
-		if event.keycode == KEY_ESCAPE:
-			analyzer.cancelled = true
-		return
-	if state == State.PLAYING or state == State.CALIBRATING:
-		if event.keycode == KEY_ESCAPE:
-			player.stop()
-			state = State.MENU
-		elif state == State.PLAYING and KEYS.has(event.keycode):
-			hit(KEYS.find(event.keycode))
-		elif state == State.CALIBRATING and event.keycode == KEY_SPACE:
-			calibration_tap()
-		return
-	if state != State.MENU:
-		if result_age < 1.0:  # un appui de trop ne doit pas fermer le résultat
-			return
-		if event.keycode == KEY_SPACE:
-			state = State.MENU
-		elif event.keycode == KEY_C and state == State.CALIBRATED:
-			start_calibration()
-		return
-	match event.keycode:
-		KEY_SPACE:
-			if not songs.is_empty():
-				start(songs[selected])
-		KEY_C:
-			start_calibration()
-		KEY_A:
-			file_dialog.popup_centered_ratio()
-		KEY_UP:
-			selected = posmod(selected - 1, maxi(songs.size(), 1))
-		KEY_DOWN:
-			selected = posmod(selected + 1, maxi(songs.size(), 1))
-		KEY_LEFT, KEY_RIGHT:
-			var way := 1 if event.keycode == KEY_RIGHT else -1
-			if event.shift_pressed:
-				set_delays(offset, sound_delay + 0.005 * way)
-			elif event.ctrl_pressed:
-				set_delays(offset + 0.005 * way, sound_delay)
-			else:
-				level = clampi(level + way, 0, 2)
-				save_settings()
+	if music_started:
+		music_from = maxf(song_time, 0)
+	paused_time = song_time
+	paused_stream = player.stream
+	player.stop()
+	stage_speed = 5.0
+	open_pause_menu()
+
+
+func open_pause_menu() -> void:
+	state = State.PAUSED
+	var free := func(_way: int) -> bool: return true
+	menu.open("Pause", [], [
+		Menu.button("Reprendre", resume),
+		volume_item(),
+		Menu.choice(func() -> String: return "Délai du son : %+d ms" % roundi(sound_delay * 1000),
+				func(way: int) -> void: set_delays(offset + 0.005 * way, sound_delay + 0.005 * way), free),
+		Menu.choice(func() -> String: return "Délai du clavier : %+d ms" % roundi((offset - sound_delay) * 1000),
+				func(way: int) -> void: set_delays(offset + 0.005 * way, sound_delay), free),
+		Menu.button("Recalibrer", start_calibration),
+		Menu.button("Quitter le morceau", open_main_menu),
+	], {"cancel": resume})
+
+
+## Reprend un peu avant la pause, sans musique : le joueur revoit arriver les notes, puis la
+## musique repart exactement où elle s'était arrêtée.
+func resume() -> void:
+	menu.close()
+	player.stream = paused_stream
+	if music_started:
+		song_time = music_from - RESUME_LEAD
+		music_started = false
+	else:
+		song_time = paused_time
+	for note in notes:  # les notes déjà ratées ne repassent pas
+		if note.missed:
+			note.done = true
+	feedback_age = 1.0
+	stage_speed = 2.0
+	state = State.PLAYING
+
+
+func open_results() -> void:
+	state = State.RESULTS
+	var lines := [
+		{"text": "Parfait %d    Bien %d    Raté %d" % [perfects, goods, misses], "color": Color.WHITE},
+		{"text": "Meilleur combo : %d / %d" % [best_combo, notes.size()], "color": Color.WHITE},
+	]
+	if not errors.is_empty():
+		var ms := roundi(mean_error() * 1000)
+		var text := "Écart moyen : %+d ms (%s)" % [ms, "en retard" if ms > 0 else "en avance"]
+		if absi(ms) > 30:
+			text += ". Une calibration peut aider"
+		lines.append({"text": text, "color": Color.GRAY})
+	menu.open("Résultat", lines, [Menu.button("Rejouer", play_selected), Menu.button("Menu principal", open_main_menu)],
+			{"top": 0.62, "lock": 0.7, "cancel": open_main_menu})
 
 
 func set_delays(tap: float, sound: float) -> void:
@@ -261,22 +332,34 @@ func set_volume(value: float) -> void:
 func apply_volume() -> void:
 	# Au carré : l'oreille perçoit alors des pas réguliers. 50 % correspond à -12 dB.
 	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(volume * volume, 0.00001)))
-	volume_slider.set_value_no_signal(volume)
 
 
 ## Calibration en deux étapes : taper sur un son sans image, puis sur une image sans son.
 ## La première mesure le délai du son plus celui du clavier, la seconde celui du clavier.
 ## La différence donne le délai du son seul, qui décale l'affichage.
 func start_calibration() -> void:
+	if state in [State.MENU, State.PAUSED]:
+		calibration_in_game = state == State.PAUSED
+	stage = 0.0
+	menu.open("", [], [Menu.button("Annuler", leave_calibration)], {"top": 0.9, "keyboard": false, "cancel": leave_calibration})
 	start_calibration_step(false)
+
+
+## Revient là d'où la calibration a été lancée.
+func leave_calibration() -> void:
+	player.stop()
+	if calibration_in_game:
+		open_pause_menu()
+	else:
+		open_main_menu()
 
 
 func start_calibration_step(visual: bool) -> void:
 	calibration_visual = visual
 	player.stream = make_metronome(not visual)
 	calibration_taps.clear()
+	calibration_playing = false
 	song_time = -2.0 if visual else -0.5  # le temps de lire la nouvelle consigne
-	music_started = false
 	feedback_age = 1.0
 	state = State.CALIBRATING
 
@@ -309,8 +392,14 @@ func calibration_tap() -> void:
 
 
 func finish_calibration() -> void:
-	state = State.CALIBRATED
 	calibration_ok = false
+	measure_calibration()
+	if calibration_ok or not calibration_message.is_empty():
+		open_calibration_result()
+
+
+func measure_calibration() -> void:
+	calibration_message = ""
 	if calibration_taps.size() < MIN_TAPS:
 		calibration_message = "Pas assez d'appuis : %d sur %d" % [calibration_taps.size(), CALIBRATION_TAPS]
 		return
@@ -327,6 +416,18 @@ func finish_calibration() -> void:
 	set_delays(calibration_sound_tap, calibration_sound_tap - center)
 	calibration_ok = true
 	calibration_message = "Calibration enregistrée"
+
+
+func open_calibration_result() -> void:
+	state = State.CALIBRATED
+	var lines := [{"text": calibration_message, "color": COLOR_GOOD if calibration_ok else COLOR_MISS}]
+	if calibration_ok:
+		lines.append({"text": "Délai du son : %+d ms" % roundi(sound_delay * 1000), "color": Color.WHITE})
+		lines.append({"text": "Délai du clavier : %+d ms" % roundi((offset - sound_delay) * 1000), "color": Color.WHITE})
+	else:
+		lines.append({"text": "Le réglage précédent est conservé", "color": Color.GRAY})
+	menu.open("Calibration", lines, [Menu.button("Continuer", leave_calibration), Menu.button("Recommencer", start_calibration)],
+			{"top": 0.62, "lock": 1.0, "cancel": leave_calibration, "selected": 0 if calibration_ok else 1})
 
 
 func median(values: Array) -> float:
@@ -361,6 +462,10 @@ func start(chart_path: String) -> void:
 	next_note = 0
 	song_time = -LEAD_IN
 	music_started = false
+	music_from = 0.0
+	ending = false
+	stage = 0.0
+	stage_speed = 0.8
 	perfects = 0
 	goods = 0
 	misses = 0
@@ -371,47 +476,58 @@ func start(chart_path: String) -> void:
 	core.clear()
 	feedback_age = 1.0
 	state = State.PLAYING
+	menu.close()
 
 
 func _process(delta: float) -> void:
 	feedback_age += delta
-	result_age += delta
 	volume_age += delta
 	background.delay = sound_delay
-	background.combo = combo if state == State.PLAYING else 0
+	background.combo = combo if state in [State.PLAYING, State.PAUSED] else 0
+	stage = move_toward(stage, 1.0 if state == State.PLAYING and not ending else 0.0, stage_speed * delta)
+	menu.note = ""
+	if state == State.MENU:
+		var advice := "Une calibration est conseillée" if needs_calibration else ""
+		menu.note = error_text if error_text else advice
+		menu.note_color = COLOR_MISS if error_text else COLOR_PERFECT
 	if state == State.ANALYZING and not analysis.is_alive():
 		finish_analysis()
 	if state == State.CALIBRATING:
-		update_time(delta)
+		calibration_playing = update_time(delta, calibration_playing, 0.0)
 	elif state == State.PLAYING:
-		update_time(delta)
+		music_started = update_time(delta, music_started, music_from)
 		while next_note < notes.size() and (notes[next_note].done or judged_time() > notes[next_note].t + GOOD):
 			if not notes[next_note].done:
 				miss(notes[next_note])
 			next_note += 1
 		# Le joueur entend la fin avec un délai : on attend que tout soit jugé.
 		if music_started and not player.playing and next_note >= notes.size():
-			result_age = 0.0
-			state = State.RESULTS
-	calibrate_button.visible = state == State.MENU
-	analyze_button.visible = state == State.MENU
-	volume_slider.visible = state == State.MENU
+			ending = true
+			stage_speed = 1.0
+			if stage <= 0:
+				open_results()
 	queue_redraw()
 
 
+## Présence du terrain de jeu, adoucie pour les fondus.
+func stage_fade() -> float:
+	return smoothstep(0, 1, stage)
+
+
 ## Suit la position réelle de l'audio : additionner les delta finirait par dériver.
-func update_time(delta: float) -> void:
+## Lance la musique à la position `from` ; renvoie si elle a été lancée.
+func update_time(delta: float, started: bool, from: float) -> bool:
 	if player.playing:
 		var t := player.get_playback_position() + AudioServer.get_time_since_last_mix() - AudioServer.get_output_latency()
 		song_time = maxf(song_time, t)  # le calcul peut reculer de quelques ms
-	elif not music_started:
-		song_time += delta
-		if song_time >= 0.0:
-			song_time = 0.0
-			music_started = true
-			player.play()
-	else:
-		song_time += delta
+		return started
+	song_time += delta
+	if started or song_time < from:
+		return started
+	song_time = from
+	if from < player.stream.get_length():
+		player.play(from)
+	return true
 
 
 ## Instant du morceau que le joueur entend. Sert à l'affichage : les notes touchent le cercle
@@ -474,41 +590,17 @@ func mean_error() -> float:
 
 func _draw() -> void:
 	var size := get_viewport_rect().size
-	match state:
-		State.MENU:
-			draw_menu(size)
-		State.PLAYING:
+	self_modulate.a = 1.0
+	if state in [State.PLAYING, State.PAUSED]:
+		if stage > 0:
+			self_modulate.a = stage_fade()
 			draw_game(size)
-		State.RESULTS:
-			draw_results(size)
-		State.CALIBRATING:
-			draw_calibration(size)
-		State.CALIBRATED:
-			draw_calibrated(size)
-		State.ANALYZING:
-			draw_analysis(size)
-	if state != State.MENU and volume_age < 1.5:
+	elif state == State.CALIBRATING:
+		draw_calibration(size)
+	elif state == State.ANALYZING:
+		draw_analysis(size)
+	if state in [State.PLAYING, State.CALIBRATING] and volume_age < 1.5:
 		draw_string(ThemeDB.fallback_font, Vector2(0, size.y - 24), "Volume : %d %%" % roundi(volume * 100), HORIZONTAL_ALIGNMENT_RIGHT, size.x - 24, 14, Color.GRAY)
-
-
-func draw_menu(size: Vector2) -> void:
-	analyze_button.position = Vector2((size.x - analyze_button.size.x) / 2, size.y * 0.57)
-	calibrate_button.position = Vector2((size.x - calibrate_button.size.x) / 2, size.y * 0.66)
-	text_line("RhythmDancer", size.y * 0.2, 45, COLOR_PERFECT)
-	if songs.is_empty():
-		text_line("Analyse une musique pour commencer", size.y * 0.42, 22)
-	else:
-		text_line("↑  %s  ↓" % songs[selected].get_file().get_basename(), size.y * 0.35, 27)
-		text_line("%s  %s  %s" % ["←" if level > 0 else "   ", LEVEL_NAMES[level], "→" if level < 2 else "   "], size.y * 0.43, 21, COLOR_PERFECT)
-		text_line("Espace : jouer", size.y * 0.52, 19)
-	if needs_calibration:
-		text_line("Nouvelle calibration conseillée : appuie sur C", size.y * 0.78, 14, COLOR_PERFECT)
-	else:
-		text_line("Image : %+d ms (Maj + ← →)     Appuis : %+d ms (Ctrl + ← →)" % [roundi(sound_delay * 1000), roundi(offset * 1000)], size.y * 0.78, 14, Color.GRAY)
-	volume_slider.position = Vector2(size.x / 2 - 20, size.y * 0.85 - volume_slider.size.y / 2)
-	draw_string(ThemeDB.fallback_font, Vector2(0, size.y * 0.85 + 6), "Volume : %d %%" % roundi(volume * 100), HORIZONTAL_ALIGNMENT_RIGHT, size.x / 2 - 40, 14)
-	text_line("Molette ou Page haut / bas, même en jouant", size.y * 0.9, 13, Color.GRAY)
-	text_line(error_text, size.y * 0.96, 16, COLOR_MISS)
 
 
 func draw_analysis(size: Vector2) -> void:
@@ -517,7 +609,6 @@ func draw_analysis(size: Vector2) -> void:
 	var bar := Rect2(size.x * 0.3, size.y * 0.55, size.x * 0.4, 14)
 	draw_rect(bar, Color("2b3044"))
 	draw_rect(Rect2(bar.position, Vector2(bar.size.x * analyzer.progress, bar.size.y)), COLOR_PERFECT)
-	text_line("Échap : annuler", size.y * 0.93, 14, Color.GRAY)
 
 
 func draw_game(size: Vector2) -> void:
@@ -547,7 +638,6 @@ func draw_game(size: Vector2) -> void:
 	draw_string(ThemeDB.fallback_font, center + Vector2(-RING, 9 + 3 * pulse), str(combo), HORIZONTAL_ALIGNMENT_CENTER, RING * 2, roundi((27 + 10 * pulse) * (1.0 if combo < 100 else 0.75)))
 	if feedback_age < 0.4:
 		draw_string(ThemeDB.fallback_font, center + Vector2(-RING, 28), feedback, HORIZONTAL_ALIGNMENT_CENTER, RING * 2, 12, feedback_color)
-	draw_string(ThemeDB.fallback_font, Vector2(24, size.y - 24), "Flèches : jouer    Échap : quitter", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.GRAY)
 
 
 ## Un cercle se referme sur celui du joueur à chaque temps, à la vitesse des notes. Il relie les
@@ -594,34 +684,12 @@ func draw_calibration(size: Vector2) -> void:
 		text_line("Fie-toi au son, pas à l'écran", size.y * 0.28, 16, Color.GRAY)
 	draw_circle(center, 40, Color("2b3044").lerp(COLOR_PERFECT, pulse))
 	draw_string(ThemeDB.fallback_font, center + Vector2(-40, 8), "%d / %d" % [calibration_taps.size(), CALIBRATION_TAPS], HORIZONTAL_ALIGNMENT_CENTER, 80, 15)
-	text_line("Échap : annuler", size.y * 0.97, 14, Color.GRAY)
-
-
-func draw_calibrated(size: Vector2) -> void:
-	text_line("Calibration", size.y * 0.2, 38, COLOR_PERFECT)
-	text_line(calibration_message, size.y * 0.45, 24, COLOR_GOOD if calibration_ok else COLOR_MISS)
-	if calibration_ok:
-		text_line("Délai du son : %+d ms     Délai du clavier : %+d ms" % [roundi(sound_delay * 1000), roundi((offset - sound_delay) * 1000)], size.y * 0.55, 19)
-	else:
-		text_line("Le réglage précédent est conservé", size.y * 0.55, 18, Color.GRAY)
-	text_line("Espace : menu    C : recommencer", size.y * 0.85, 18)
 
 
 ## Distance au centre : la note touche le cercle à l'instant exact où il faut appuyer.
 ## Même distance dans les quatre directions, donc même vitesse partout.
 func note_distance(t: float, size: Vector2) -> float:
 	return RING + (t - heard_time()) / travel * (size.y / 2 - RING)
-
-
-func draw_results(size: Vector2) -> void:
-	text_line("Résultat", size.y * 0.2, 38, COLOR_PERFECT)
-	text_line("Parfait %d    Bien %d    Raté %d" % [perfects, goods, misses], size.y * 0.4, 24)
-	text_line("Meilleur combo : %d / %d" % [best_combo, notes.size()], size.y * 0.5, 21)
-	if not errors.is_empty():
-		var ms := roundi(mean_error() * 1000)
-		text_line("Écart moyen : %+d ms (%s)" % [ms, "en retard" if ms > 0 else "en avance"], size.y * 0.62, 18)
-		text_line("Réglage des appuis conseillé : %+d ms" % roundi((offset + mean_error()) * 1000), size.y * 0.69, 18, Color.GRAY)
-	text_line("Espace : menu", size.y * 0.85, 18)
 
 
 func text_line(text: String, y: float, font_size: int, color := Color.WHITE) -> void:
