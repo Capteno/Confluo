@@ -26,11 +26,12 @@ const BAR := 16  # doubles croches par mesure
 const PHRASE := 4  # mesures par phrase
 # density : notes par seconde, en moyenne. gap : secondes entre deux notes.
 # syncopation : bonus aux notes hors des temps. grid : cases utilisables (4 = que les temps,
-# 2 = croches, 1 = doubles croches).
+# 2 = croches, 1 = doubles croches). together : des notes plus proches que cela, en secondes,
+# arrivent du même côté ; à un quart de temps d'écart, c'est toujours le cas.
 const DIFFICULTIES := {
-	"easy": {"density": 1.2, "gap": 0.4, "syncopation": 0.0, "grid": 2},
-	"normal": {"density": 2.3, "gap": 0.2, "syncopation": 0.15, "grid": 1},
-	"hard": {"density": 3.8, "gap": 0.13, "syncopation": 0.25, "grid": 1},
+	"easy": {"density": 1.2, "gap": 0.4, "syncopation": 0.0, "grid": 2, "together": 0.3},
+	"normal": {"density": 2.3, "gap": 0.2, "syncopation": 0.15, "grid": 1, "together": 0.3},
+	"hard": {"density": 3.8, "gap": 0.13, "syncopation": 0.25, "grid": 1, "together": 0.2},
 }
 const SILENCE := 0.12  # en dessous de cette force, il n'y a pas de son à taper
 const REGISTER_SHARES := [0.28, 0.46, 0.26]  # part visée des notes graves, médium, aiguës
@@ -509,6 +510,7 @@ func _compose(strength: PackedFloat64Array, registers: Array[PackedFloat64Array]
 			for place: int in played:
 				if bar[place] >= SILENCE:
 					_add_note(notes, {"step": (first + b) * BAR + place, "dir": played[place]}, gap, strength)
+	_join_close_notes(notes, maxi(1, floori(rules.together / step)))
 	return notes
 
 
@@ -564,6 +566,27 @@ func _directions(steps: Array[int], colors: Array[PackedFloat64Array]) -> Dictio
 			result[place] = _side
 			_side = Dir.RIGHT if _side == Dir.LEFT else Dir.LEFT
 	return result
+
+
+## Donne la même direction aux notes qui s'enchaînent vite : le joueur voit une file, dont l'ordre
+## est évident, au lieu de comparer plusieurs côtés. La direction la plus fréquente l'emporte,
+## ou celle de la première note en cas d'égalité.
+func _join_close_notes(notes: Array, reach: int) -> void:
+	var first := 0
+	while first < notes.size():
+		var last := first
+		while last + 1 < notes.size() and notes[last + 1].step - notes[last].step <= reach:
+			last += 1
+		var votes := [0, 0, 0, 0]
+		for i in range(first, last + 1):
+			votes[notes[i].dir] += 1
+		var winner: int = notes[first].dir
+		for dir in 4:
+			if votes[dir] > votes[winner]:
+				winner = dir
+		for i in range(first, last + 1):
+			notes[i].dir = winner
+		first = last + 1
 
 
 ## Niveau de référence de chaque registre, réglé pour qu'un morceau très grave ou très aigu
