@@ -4,14 +4,17 @@ extends Node2D
 
 enum Kind { BUTTON, CHOICE, SLIDER }
 
+const Pad := preload("res://pad.gd")
+
 const ROW := Vector2(560, 44)
 const GAP := 8.0
 const DIM := Color("98a0b8")
 const ACCENT := Color("ffd54a")
 
 var title := ""
-var lines: Array = []  # { text, color }, affichées sous le titre
+var lines: Array = []  # { text, color }, affichées sous le titre ; `size` est facultatif
 var items: Array = []  # voir button(), choice() et slider()
+var subtitle := Callable()  # texte sous le titre, relu à chaque image
 var note := ""  # message en bas de l'écran
 var note_color := Color.WHITE
 var selected := 0
@@ -24,6 +27,7 @@ var lock := 0.0  # secondes pendant lesquelles les appuis sont ignorés
 var alpha := 0.0
 var glide := Rect2()  # le surlignage glisse d'un bouton à l'autre
 var dragging := false
+var pad := Pad.new()
 
 
 static func button(text: String, accept: Callable) -> Dictionary:
@@ -48,6 +52,7 @@ func open(new_title: String, new_lines: Array, new_items: Array, options := {}) 
 	for i in items.size():  # bouton à sélectionner, par son texte
 		if options.has("focus") and items[i].text.call() == options.focus:
 			selected = i
+	subtitle = options.get("subtitle", Callable())
 	cancel = options.get("cancel", Callable())
 	top = options.get("top", 0.32)
 	lock = options.get("lock", 0.0)
@@ -86,30 +91,33 @@ func _process(delta: float) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	var pressed := pad.key(event, Pad.Use.MENU if keyboard else Pad.Use.CALIBRATION)
 	if not active:
 		return
 	if event is InputEventKey and event.pressed:
-		if on_key(event):
+		pressed = event.keycode
+	if pressed != KEY_NONE:
+		if on_key(pressed, event.is_echo()):
 			get_viewport().set_input_as_handled()
 	elif event is InputEventMouse:
 		on_mouse(make_input_local(event))
 
 
 ## Renvoie vrai si la touche a servi au menu.
-func on_key(event: InputEventKey) -> bool:
-	if event.keycode == KEY_ESCAPE:
-		if not event.echo and lock <= 0 and cancel.is_valid():
+func on_key(code: Key, echo: bool) -> bool:
+	if code == KEY_ESCAPE:
+		if not echo and lock <= 0 and cancel.is_valid():
 			cancel.call()
 		return true
 	if not keyboard:
 		return false
-	match event.keycode:
+	match code:
 		KEY_UP, KEY_DOWN:
-			selected = posmod(selected + (1 if event.keycode == KEY_DOWN else -1), items.size())
+			selected = posmod(selected + (1 if code == KEY_DOWN else -1), items.size())
 		KEY_LEFT, KEY_RIGHT:
-			change(items[selected], 1 if event.keycode == KEY_RIGHT else -1)
+			change(items[selected], 1 if code == KEY_RIGHT else -1)
 		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
-			if not event.echo:
+			if not echo:
 				accept(items[selected])
 		_:
 			return false
@@ -164,7 +172,9 @@ func _draw() -> void:
 	var view := get_viewport_rect().size
 	write(title, Rect2(0, view.y * 0.1, view.x, 80), 45, ACCENT)
 	for i in lines.size():
-		write(lines[i].text, Rect2(0, view.y * (0.29 + 0.075 * i), view.x, 40), 21 if i == 0 else 17, lines[i].color)
+		write(lines[i].text, Rect2(0, view.y * (0.29 + 0.075 * i), view.x, 40), lines[i].get("size", 17), lines[i].color)
+	if subtitle.is_valid():
+		write(subtitle.call(), Rect2(0, view.y * 0.225, view.x, 36), 15, DIM)
 	if keyboard and not items.is_empty():
 		var frame := StyleBoxFlat.new()
 		frame.set_corner_radius_all(int(ROW.y / 2))

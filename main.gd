@@ -6,6 +6,8 @@ extends Node2D
 enum State { MENU, PLAYING, RESULTS, CALIBRATING, CALIBRATED, ANALYZING, PAUSED }
 
 const Menu := preload("res://menu.gd")
+const Pad := preload("res://pad.gd")
+const Scores := preload("res://scores.gd")
 
 const BUILTIN_SONGS := "res://songs"
 const USER_SONGS := "user://songs"
@@ -36,6 +38,12 @@ var state := State.MENU
 var songs: Array[String] = []  # chemins des fichiers de notes
 var selected := 0
 var error_text := ""
+var removed_songs: Array = []  # morceaux fournis avec le jeu que le joueur a supprimés
+var scores := Scores.new()
+var pad := Pad.new()
+var fullscreen := false
+var focused := true  # la fenêtre du jeu est au premier plan
+var silent_menu := false  # pas d'extrait pendant les réglages de calibrage
 
 var notes: Array = []  # { t, force, dir, done, missed }
 var next_note := 0  # première note pas encore jugée
@@ -83,6 +91,7 @@ var feedback_age := 1.0
 
 @onready var player: AudioStreamPlayer = $Player
 @onready var menu: Menu = $Menu
+@onready var preview := $Preview
 @onready var background := $Background
 @onready var effects := $Effects
 @onready var core := $Core
@@ -91,7 +100,6 @@ var feedback_age := 1.0
 
 func _ready() -> void:
 	DirAccess.make_dir_recursive_absolute(USER_SONGS)
-	list_songs()
 	var config := ConfigFile.new()
 	if config.load(SETTINGS) == OK:
 		offset = config.get_value("input", "offset", 0.0)
@@ -99,11 +107,25 @@ func _ready() -> void:
 		needs_calibration = not config.has_section_key("audio", "delay")
 		level = clampi(config.get_value("game", "level", 1), 0, 2)
 		volume = clampf(config.get_value("audio", "volume", volume), 0, 1)
+		removed_songs = config.get_value("songs", "removed", [])
+		fullscreen = config.get_value("display", "fullscreen", false)
+	list_songs()
+	if fullscreen:
+		apply_fullscreen()
 	apply_volume()
 	player.finished.connect(_on_music_finished)
 	file_dialog.file_selected.connect(analyze_file)
 	get_window().files_dropped.connect(func(files: PackedStringArray) -> void: analyze_file(files[0]))
 	open_main_menu()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		focused = true
+	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		focused = false
+		if state == State.PLAYING:
+			pause()
 
 
 func _exit_tree() -> void:
@@ -118,7 +140,7 @@ func list_songs() -> void:
 	var names := []
 	for dir: String in [USER_SONGS, BUILTIN_SONGS]:
 		for file in DirAccess.get_files_at(dir):
-			if file.ends_with(".json") and not names.has(file):
+			if file.ends_with(".json") and not names.has(file) and not (dir == BUILTIN_SONGS and removed_songs.has(file)):
 				names.append(file)
 				songs.append(dir.path_join(file))
 	selected = clampi(selected, 0, maxi(songs.size() - 1, 0))
@@ -195,26 +217,29 @@ func _input(event: InputEvent) -> void:
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			set_volume(volume - 0.05)
 		return
-	if not (event is InputEventKey and event.pressed):
+	var code := pad.key(event, Pad.Use.CALIBRATION if state == State.CALIBRATING else Pad.Use.GAME)
+	if event is InputEventKey and event.pressed:
+		code = event.keycode
+	if code in [KEY_PAGEUP, KEY_PAGEDOWN]:
+		set_volume(volume + (0.05 if code == KEY_PAGEUP else -0.05))
+	elif code == KEY_NONE or event.is_echo():
 		return
-	if event.keycode in [KEY_PAGEUP, KEY_PAGEDOWN]:
-		set_volume(volume + (0.05 if event.keycode == KEY_PAGEUP else -0.05))
-	elif event.echo:
-		return
-	elif state == State.CALIBRATING and event.keycode == KEY_SPACE:
+	elif code == KEY_F11:
+		toggle_fullscreen()
+	elif state == State.CALIBRATING and code == KEY_SPACE:
 		calibration_tap()
-	elif state == State.PLAYING and event.keycode == KEY_ESCAPE:
+	elif state == State.PLAYING and code == KEY_ESCAPE:
 		pause()
-	elif state == State.PLAYING and KEYS.has(event.keycode):
-		hit(KEYS.find(event.keycode))
+	elif state == State.PLAYING and KEYS.has(code):
+		hit(KEYS.find(code))
 
 
 func open_main_menu(focus := "Jouer") -> void:
 	state = State.MENU
+	silent_menu = false
 	var items := [
 		Menu.button("Analyser une musique", file_dialog.popup_centered_ratio),
-		volume_item(),
-		Menu.button("Calibrage", open_calibration_menu.bind(false)),
+		Menu.button("Options", open_options),
 		Menu.button("Quitter", get_tree().quit),
 	]
 	if not songs.is_empty():
@@ -225,7 +250,68 @@ func open_main_menu(focus := "Jouer") -> void:
 					func(way: int) -> bool: return level + way in [0, 1, 2], play_selected),
 			Menu.button("Jouer", play_selected),
 		] + items
-	menu.open("RhythmDancer", [], items, {"focus": focus})
+		items.insert(4, Menu.button("Supprimer ce morceau", confirm_deletion))
+	menu.open("RhythmDancer", [], items, {"focus": focus, "subtitle": best_score_text})
+
+
+func best_score_text() -> String:
+	if songs.is_empty():
+		return "Analyse une musique pour commencer"
+	var best := scores.get_best(songs[selected].get_file(), LEVELS[level])
+	return "Meilleur score :  " + Scores.text(best) if best >= 0 else "Pas encore terminé"
+
+
+func open_options(focus := "Volume") -> void:
+	state = State.MENU
+	silent_menu = false
+	menu.open("Options", [], [
+		volume_item(),
+		Menu.choice(func() -> String: return "Plein écran : %s" % ("oui" if fullscreen else "non"),
+				func(_way: int) -> void: toggle_fullscreen(), func(_way: int) -> bool: return true, toggle_fullscreen),
+		Menu.button("Calibrage", open_calibration_menu.bind(false)),
+		Menu.button("Retour", open_main_menu.bind("Options")),
+	], {"cancel": open_main_menu.bind("Options"), "focus": focus})
+
+
+func toggle_fullscreen() -> void:
+	fullscreen = not fullscreen
+	apply_fullscreen()
+	save_settings()
+
+
+func apply_fullscreen() -> void:
+	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if fullscreen else DisplayServer.WINDOW_MODE_WINDOWED)
+
+
+func confirm_deletion() -> void:
+	var mine := songs[selected].begins_with(USER_SONGS)
+	var back := open_main_menu.bind("Supprimer ce morceau")
+	menu.open("Supprimer ?", [
+		{"text": songs[selected].get_file().get_basename(), "color": Color.WHITE, "size": 21},
+		{"text": "La copie du jeu va à la corbeille, ton fichier d'origine reste en place" if mine else "Ce morceau fourni avec le jeu sera retiré de la liste", "color": Color.GRAY},
+		{"text": "Ses meilleurs scores seront effacés", "color": Color.GRAY},
+	], [Menu.button("Annuler", back), Menu.button("Supprimer", delete_song)], {"top": 0.62, "cancel": back})
+
+
+func delete_song() -> void:
+	var path := songs[selected]
+	var file := path.get_file()
+	error_text = ""
+	if path.begins_with(USER_SONGS):
+		var chart: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+		var targets := [path]
+		if chart is Dictionary and chart.has("audio"):
+			targets.append(USER_SONGS.path_join(str(chart.audio).get_file()))
+		for target: String in targets:
+			if FileAccess.file_exists(target) and OS.move_to_trash(ProjectSettings.globalize_path(target)) != OK:
+				error_text = "Impossible de supprimer %s" % target.get_file()
+	if error_text.is_empty():
+		if FileAccess.file_exists(BUILTIN_SONGS.path_join(file)) and not removed_songs.has(file):
+			removed_songs.append(file)
+			save_settings()
+		scores.forget(file)
+	list_songs()
+	open_main_menu()
 
 
 func volume_item() -> Dictionary:
@@ -261,18 +347,20 @@ func open_pause_menu(focus := "Reprendre") -> void:
 	state = State.PAUSED
 	menu.open("Pause", [], [
 		Menu.button("Reprendre", resume),
+		Menu.button("Recommencer", play_selected),
 		volume_item(),
 		Menu.button("Calibrage", open_calibration_menu.bind(true)),
 		Menu.button("Quitter le morceau", open_main_menu),
 	], {"cancel": resume, "focus": focus})
 
 
-## Le même réglage depuis l'accueil et depuis la pause.
+## Le même réglage depuis les options et depuis la pause.
 func open_calibration_menu(in_game: bool) -> void:
 	calibration_in_game = in_game
+	silent_menu = true
 	state = State.PAUSED if in_game else State.MENU
 	var free := func(_way: int) -> bool: return true
-	var back := open_pause_menu.bind("Calibrage") if in_game else open_main_menu.bind("Calibrage")
+	var back := open_pause_menu.bind("Calibrage") if in_game else open_options.bind("Calibrage")
 	menu.open("Calibrage", [], [
 		Menu.button("Calibrer", start_calibration),
 		Menu.choice(func() -> String: return "Délai du son : %+d ms" % roundi(sound_delay * 1000),
@@ -303,7 +391,16 @@ func resume() -> void:
 
 func open_results() -> void:
 	state = State.RESULTS
+	var file := songs[selected].get_file()
+	var value := Scores.percent(perfects, goods, notes.size())
+	var before := scores.get_best(file, LEVELS[level])
+	var record := scores.submit(file, LEVELS[level], value)
+	var history := "Meilleur score :  " + Scores.text(before)
+	if record:
+		history = "Nouveau record !" if before >= 0 else "Premier score enregistré"
 	var lines := [
+		{"text": Scores.text(value), "color": COLOR_PERFECT, "size": 32},
+		{"text": history, "color": COLOR_GOOD if record else Color.GRAY},
 		{"text": "Parfait %d    Bien %d    Raté %d" % [perfects, goods, misses], "color": Color.WHITE},
 		{"text": "Meilleur combo : %d / %d" % [best_combo, notes.size()], "color": Color.WHITE},
 	]
@@ -314,7 +411,7 @@ func open_results() -> void:
 			text += ". Une calibration peut aider"
 		lines.append({"text": text, "color": Color.GRAY})
 	menu.open("Résultat", lines, [Menu.button("Rejouer", play_selected), Menu.button("Menu principal", open_main_menu)],
-			{"top": 0.62, "lock": 0.7, "cancel": open_main_menu})
+			{"top": 0.7, "lock": 0.7, "cancel": open_main_menu})
 
 
 func set_delays(tap: float, sound: float) -> void:
@@ -331,6 +428,8 @@ func save_settings() -> void:
 		config.set_value("audio", "delay", sound_delay)
 	config.set_value("game", "level", level)
 	config.set_value("audio", "volume", volume)
+	config.set_value("songs", "removed", removed_songs)
+	config.set_value("display", "fullscreen", fullscreen)
 	config.save(SETTINGS)
 
 
@@ -426,7 +525,7 @@ func measure_calibration() -> void:
 
 func open_calibration_result() -> void:
 	state = State.CALIBRATED
-	var lines := [{"text": calibration_message, "color": COLOR_GOOD if calibration_ok else COLOR_MISS}]
+	var lines := [{"text": calibration_message, "color": COLOR_GOOD if calibration_ok else COLOR_MISS, "size": 21}]
 	if calibration_ok:
 		lines.append({"text": "Délai du son : %+d ms" % roundi(sound_delay * 1000), "color": Color.WHITE})
 		lines.append({"text": "Délai du clavier : %+d ms" % roundi((offset - sound_delay) * 1000), "color": Color.WHITE})
@@ -491,6 +590,7 @@ func _process(delta: float) -> void:
 	background.delay = sound_delay
 	background.combo = combo if state in [State.PLAYING, State.PAUSED] else 0
 	stage = move_toward(stage, 1.0 if state == State.PLAYING and not ending else 0.0, stage_speed * delta)
+	preview.want(songs[selected] if state == State.MENU and focused and not silent_menu and not songs.is_empty() else "")
 	menu.note = ""
 	if state == State.MENU:
 		var advice := "Une calibration est conseillée" if needs_calibration else ""
@@ -622,6 +722,10 @@ func draw_game(size: Vector2) -> void:
 	for dir in 4:
 		var edge := center + DIRECTIONS[dir] * (RING + NOTE_RADIUS)
 		draw_line(edge, center + DIRECTIONS[dir] * note_distance(heard_time() + travel, size), Color(COLORS[dir], 0.12), 4)
+	# Progression du morceau : une ligne fine tout en bas, loin des notes.
+	var done := clampf(song_time / player.stream.get_length(), 0, 1)
+	draw_line(Vector2(0, size.y - 1.5), Vector2(size.x, size.y - 1.5), Color(1, 1, 1, 0.06), 3)
+	draw_line(Vector2(0, size.y - 1.5), Vector2(size.x * done, size.y - 1.5), Color(0.7, 0.76, 1.0, 0.45), 3)
 	draw_beats(center, size)
 	for i in range(maxi(next_note - 10, 0), notes.size()):
 		var note: Dictionary = notes[i]

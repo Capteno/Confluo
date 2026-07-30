@@ -6,6 +6,7 @@
 [ext_resource type="Script" path="res://effects.gd" id="4"]
 [ext_resource type="Script" path="res://core.gd" id="6"]
 [ext_resource type="Script" path="res://menu.gd" id="7"]
+[ext_resource type="Script" path="res://preview.gd" id="8"]
 
 [sub_resource type="ShaderMaterial" id="5"]
 shader = ExtResource("3")
@@ -30,6 +31,9 @@ script = ExtResource("6")
 script = ExtResource("4")
 
 [node name="Player" type="AudioStreamPlayer" parent="."]
+
+[node name="Preview" type="AudioStreamPlayer" parent="."]
+script = ExtResource("8")
 
 [node name="Menu" type="Node2D" parent="."]
 script = ExtResource("7")
