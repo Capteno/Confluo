@@ -27,11 +27,12 @@ const PHRASE := 4  # mesures par phrase
 # density : notes par seconde, en moyenne. gap : secondes entre deux notes.
 # syncopation : bonus aux notes hors des temps. grid : cases utilisables (4 = que les temps,
 # 2 = croches, 1 = doubles croches). together : des notes plus proches que cela, en secondes,
-# arrivent du même côté ; à un quart de temps d'écart, c'est toujours le cas.
+# arrivent du même côté ; à un quart de temps d'écart, c'est toujours le cas. paired : plus proches
+# que cela, elles changent de côté au plus toutes les deux notes.
 const DIFFICULTIES := {
-	"easy": {"density": 1.2, "gap": 0.4, "syncopation": 0.0, "grid": 2, "together": 0.3},
-	"normal": {"density": 2.3, "gap": 0.2, "syncopation": 0.15, "grid": 1, "together": 0.3},
-	"hard": {"density": 3.8, "gap": 0.13, "syncopation": 0.25, "grid": 1, "together": 0.2},
+	"easy": {"density": 1.2, "gap": 0.4, "syncopation": 0.0, "grid": 2, "together": 0.3, "paired": 0.3},
+	"normal": {"density": 2.3, "gap": 0.2, "syncopation": 0.15, "grid": 1, "together": 0.3, "paired": 0.3},
+	"hard": {"density": 3.8, "gap": 0.13, "syncopation": 0.25, "grid": 1, "together": 0.2, "paired": 0.3},
 }
 const SILENCE := 0.12  # en dessous de cette force, il n'y a pas de son à taper
 const REGISTER_SHARES := [0.28, 0.46, 0.26]  # part visée des notes graves, médium, aiguës
@@ -510,7 +511,7 @@ func _compose(strength: PackedFloat64Array, registers: Array[PackedFloat64Array]
 			for place: int in played:
 				if bar[place] >= SILENCE:
 					_add_note(notes, {"step": (first + b) * BAR + place, "dir": played[place]}, gap, strength)
-	_join_close_notes(notes, maxi(1, floori(rules.together / step)))
+	_join_close_notes(notes, maxi(1, floori(rules.together / step)), maxi(1, floori(rules.paired / step)))
 	return notes
 
 
@@ -568,25 +569,34 @@ func _directions(steps: Array[int], colors: Array[PackedFloat64Array]) -> Dictio
 	return result
 
 
-## Donne la même direction aux notes qui s'enchaînent vite : le joueur voit une file, dont l'ordre
-## est évident, au lieu de comparer plusieurs côtés. La direction la plus fréquente l'emporte,
-## ou celle de la première note en cas d'égalité.
-func _join_close_notes(notes: Array, reach: int) -> void:
+## Regroupe du même côté les notes qui s'enchaînent vite : le joueur voit des files, dont l'ordre
+## est évident, au lieu de comparer plusieurs côtés. Une suite rapide (écarts jusqu'à `paired`) est
+## découpée en groupes d'au moins deux notes, jamais entre deux notes à `together` ou moins.
+func _join_close_notes(notes: Array, together: int, paired: int) -> void:
 	var first := 0
 	while first < notes.size():
-		var last := first
-		while last + 1 < notes.size() and notes[last + 1].step - notes[last].step <= reach:
-			last += 1
-		var votes := [0, 0, 0, 0]
-		for i in range(first, last + 1):
-			votes[notes[i].dir] += 1
-		var winner: int = notes[first].dir
-		for dir in 4:
-			if votes[dir] > votes[winner]:
-				winner = dir
-		for i in range(first, last + 1):
-			notes[i].dir = winner
-		first = last + 1
+		var end := first + 1  # fin de la suite rapide
+		while end < notes.size() and notes[end].step - notes[end - 1].step <= paired:
+			end += 1
+		while first < end:
+			var cut := mini(first + 2, end)
+			while cut < end and (end - cut < 2 or notes[cut].step - notes[cut - 1].step <= together):
+				cut += 1
+			_share_direction(notes, first, cut)
+			first = cut
+
+
+## La direction la plus fréquente du groupe l'emporte, ou celle de la première note à égalité.
+func _share_direction(notes: Array, from: int, to: int) -> void:
+	var votes := [0, 0, 0, 0]
+	for i in range(from, to):
+		votes[notes[i].dir] += 1
+	var winner: int = notes[from].dir
+	for dir in 4:
+		if votes[dir] > votes[winner]:
+			winner = dir
+	for i in range(from, to):
+		notes[i].dir = winner
 
 
 ## Niveau de référence de chaque registre, réglé pour qu'un morceau très grave ou très aigu
