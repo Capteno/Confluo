@@ -27,16 +27,21 @@ const PHRASE := 4  # mesures par phrase
 # density : notes par seconde, en moyenne. gap : secondes entre deux notes.
 # syncopation : bonus aux notes hors des temps. grid : cases utilisables (4 = que les temps,
 # 2 = croches, 1 = doubles croches). together : des notes plus proches que cela, en secondes,
-# arrivent du même côté ; à un quart de temps d'écart, c'est toujours le cas. paired : plus proches
-# que cela, elles changent de côté au plus toutes les deux notes. longest : nombre maximal de notes
-# de suite du même côté, 0 pour aucune limite.
+# arrivent du même côté ; à un quart de temps d'écart, c'est toujours le cas. figures : directions composées en
+# figures variées, voir la partie 6.
 const DIFFICULTIES := {
-	"easy": {"density": 1.2, "gap": 0.4, "syncopation": 0.0, "grid": 2, "together": 0.3, "paired": 0.3, "longest": 0},
-	"normal": {"density": 2.3, "gap": 0.2, "syncopation": 0.15, "grid": 1, "together": 0.3, "paired": 0.3, "longest": 0},
-	"hard": {"density": 3.8, "gap": 0.13, "syncopation": 0.25, "grid": 1, "together": 0.2, "paired": 0.3, "longest": 4},
+	"easy": {"density": 1.2, "gap": 0.4, "syncopation": 0.0, "grid": 2, "together": 0.3, "figures": false},
+	"normal": {"density": 2.3, "gap": 0.2, "syncopation": 0.15, "grid": 1, "together": 0.3, "figures": false},
+	"hard": {"density": 3.8, "gap": 0.13, "syncopation": 0.25, "grid": 1, "together": 0.2, "figures": true},
 }
 const SILENCE := 0.12  # en dessous de cette force, il n'y a pas de son à taper
 const REGISTER_SHARES := [0.28, 0.46, 0.26]  # part visée des notes graves, médium, aiguës
+# Une figure est une suite de groupes ; chaque groupe est joué du même côté.
+const FIGURES := [[1, 1, 1, 1], [1, 1, 2], [2, 2, 4], [4, 2, 2], [3, 3, 2], [4, 4], [2, 2], [3, 2], [2, 3], [4], [3], [2]]
+const QUICK := 0.3  # secondes : des notes plus proches que cela s'enchaînent dans une même figure
+const SINGLES_BONUS := 0.3  # plus c'est grand, plus il y a de 1-1-1-1
+const SINGLES_EVERY := 2  # mesures entre deux figures 1-1-1-1 ou 1-1-2, au moins
+const LONGEST := 4  # notes de suite du même côté, au plus
 const SAME_PHRASE := 0.95  # ressemblance à partir de laquelle deux phrases partagent leurs motifs
 
 var progress := 0.0
@@ -499,6 +504,8 @@ func _compose(strength: PackedFloat64Array, registers: Array[PackedFloat64Array]
 			var colors := _register_bars(registers, usual, first, size)
 			motif = {
 				"profile": profile,
+				"index": known.size(),
+				"uses": 0,
 				"a": _directions(_choose_steps(profile, count, gap, rules, false), colors),
 				"b": _directions(_choose_steps(profile, count + 1, gap, rules, true), colors),
 			}
@@ -511,10 +518,13 @@ func _compose(strength: PackedFloat64Array, registers: Array[PackedFloat64Array]
 						_register_bars(registers, usual, first + b, 1))
 			for place: int in played:
 				if bar[place] >= SILENCE:
-					_add_note(notes, {"step": (first + b) * BAR + place, "dir": played[place].dir, "other": played[place].other}, gap, strength)
-	_join_close_notes(notes, maxi(1, floori(rules.together / step)), maxi(1, floori(rules.paired / step)))
-	if rules.longest > 0:
-		_limit_runs(notes, maxi(1, floori(rules.together / step)), maxi(1, floori(rules.paired / step)), rules.longest)
+					_add_note(notes, {"step": (first + b) * BAR + place, "dir": played[place].dir, "other": played[place].other, "motif": motif.index, "use": motif.uses}, gap, strength)
+		motif.uses += 1
+	var together := maxi(1, floori(rules.together / step))
+	if rules.figures:
+		_compose_figures(notes, together, maxi(1, floori(QUICK / step)), strength)
+	else:
+		_join_close_notes(notes, together)
 	return notes
 
 
@@ -574,84 +584,22 @@ func _directions(steps: Array[int], colors: Array[PackedFloat64Array]) -> Dictio
 	return result
 
 
-## Regroupe du même côté les notes qui s'enchaînent vite : le joueur voit des files, dont l'ordre
-## est évident, au lieu de comparer plusieurs côtés. Une suite rapide (écarts jusqu'à `paired`) est
-## découpée en groupes d'au moins deux notes, jamais entre deux notes à `together` ou moins.
-func _join_close_notes(notes: Array, together: int, paired: int) -> void:
+## Donne la même direction aux notes qui s'enchaînent vite : le joueur voit une file, dont l'ordre
+## est évident, au lieu de comparer plusieurs côtés.
+func _join_close_notes(notes: Array, together: int) -> void:
 	var first := 0
 	while first < notes.size():
-		var end := first + 1  # fin de la suite rapide
-		while end < notes.size() and notes[end].step - notes[end - 1].step <= paired:
-			end += 1
-		while first < end:
-			var cut := mini(first + 2, end)
-			while cut < end and (end - cut < 2 or notes[cut].step - notes[cut - 1].step <= together):
-				cut += 1
-			_share_direction(notes, first, cut)
-			first = cut
-
-
-## Coupe les files de plus de `longest` notes du même côté : un groupe sur deux part ailleurs.
-func _limit_runs(notes: Array, together: int, paired: int, longest: int) -> void:
-	var first := 0
-	while first < notes.size():
-		var end := first + 1
-		while end < notes.size() and notes[end].dir == notes[first].dir:
-			end += 1
-		if end - first > longest:
-			var cuts := _best_cuts(notes, first, end, together, paired, longest)
-			for k in range(1, cuts.size() - 1, 2):
-				# Le dernier groupe ne doit pas prolonger la file suivante.
-				var next: int = notes[end].dir if cuts[k + 1] == end and end < notes.size() else -1
-				_send_elsewhere(notes, cuts[k], cuts[k + 1], next)
+		var end := _chain_end(notes, first, together)
+		_share_direction(notes, first, end)
 		first = end
 
 
-## Bornes des groupes, de `longest` notes au plus. On change de côté de préférence en début de mesure
-## ou sur un temps, jamais entre deux notes à `together` ou moins, quitte à dépasser `longest`.
-## Une note enchaînée vite (`paired`) n'est jamais laissée seule de son côté.
-func _best_cuts(notes: Array, first: int, end: int, together: int, paired: int, longest: int) -> Array[int]:
-	# Vrai si la note i suit la précédente à `reach` ou moins.
-	var follows := func(i: int, reach: int) -> bool:
-		return i > 0 and i < notes.size() and notes[i].step - notes[i - 1].step <= reach
-	var cost := {first: 0.0}
-	var before := {}
-	for stop in range(first + 1, end + 1):
-		var price := 0.0
-		if stop < end:
-			if follows.call(stop, together):
-				continue
-			if follows.call(stop, paired) and not (follows.call(stop - 1, paired) and follows.call(stop + 1, paired)):
-				continue
-			var place: int = notes[stop].step % BAR
-			price = 0.3 if place == 0 else (0.5 if place % 8 == 0 else (0.8 if place % 4 == 0 else 2.0))
-		for start: int in cost.keys():
-			var alone := stop - start == 1
-			if alone and (follows.call(start, paired) or follows.call(stop, paired)):
-				continue
-			var total: float = cost[start] + price + (1.0 if alone else 0.0) + 100.0 * maxi(stop - start - longest, 0)
-			if not cost.has(stop) or total < cost[stop]:
-				cost[stop] = total
-				before[stop] = start
-	var cuts: Array[int] = [end]
-	while cuts[0] != first:
-		cuts.push_front(before[cuts[0]])
-	return cuts
-
-
-## Donne au groupe la direction secondaire la plus fréquente, différente de l'actuelle et de `next`.
-func _send_elsewhere(notes: Array, from: int, to: int, next: int) -> void:
-	var current: int = notes[from].dir
-	var votes := [0.0, 0.0, 0.0, 0.0]
-	votes[[Dir.RIGHT, Dir.LEFT, Dir.DOWN, Dir.UP][current]] = 0.5  # à défaut, le côté opposé
-	for i in range(from, to):
-		votes[notes[i].other] += 1
-	var winner := -1
-	for dir in 4:
-		if dir != current and dir != next and (winner < 0 or votes[dir] > votes[winner]):
-			winner = dir
-	for i in range(from, to):
-		notes[i].dir = winner
+## Fin de la suite de notes espacées de `reach` cases au plus.
+func _chain_end(notes: Array, first: int, reach: int) -> int:
+	var end := first + 1
+	while end < notes.size() and notes[end].step - notes[end - 1].step <= reach:
+		end += 1
+	return end
 
 
 ## La direction la plus fréquente du groupe l'emporte, ou celle de la première note à égalité.
@@ -696,6 +644,166 @@ func _register_bars(registers: Array[PackedFloat64Array], usual: Array[float], f
 	for r in registers.size():
 		result.append(_average_bar(registers[r], first, size, usual[r]))
 	return result
+
+
+# --- 6. Figures ---
+
+
+## Compose les directions en figures : 1-1-1-1, 2-2-4, 3-3-2... Une phrase qui revient garde les
+## siennes, puis les rejoue en miroir ; elle en change toutes les quatre reprises.
+func _compose_figures(notes: Array, together: int, quick: int, strength: PackedFloat64Array) -> void:
+	# last, before : côtés des deux derniers groupes. run : notes de suite du côté last.
+	# pair_from : case depuis laquelle on alterne entre ces deux mêmes côtés.
+	var state := {"last": -1, "before": -1, "run": 0, "last_from": 0, "pair_from": 0, "counts": [0, 0, 0, 0], "section": -1}
+	var singles_bar := -SINGLES_EVERY  # dernière mesure qui contient une figure 1-1-1-1 ou 1-1-2
+	var first := 0
+	while first < notes.size():
+		var end := _chain_end(notes, first, quick)
+		var linked := false  # le groupe suit le précédent de près : il doit changer de côté
+		while first < end:
+			var figure := _pick_figure(notes, first, _figure_limit(notes, first, end, together), together, singles_bar)
+			if figure.size() > 1 and figure[0] == 1:
+				singles_bar = notes[first].step / BAR
+			var turn := _random(notes[first], 1) < 0.3  # 1-1-1-1 : tour des quatre côtés ou aller-retour
+			var path: Array[int] = []
+			for size: int in figure:
+				var side: int
+				if size == 1 and path.size() > 0:
+					side = _next_single(notes[first], path, turn)
+				else:
+					side = _best_side(notes, first, first + size, state, linked, strength)
+				path.append(side)
+				for i in range(first, first + size):
+					notes[i].dir = side
+				_remember(state, side, size, notes[first].step)
+				first += size
+				linked = true
+
+
+## Une figure s'arrête si possible à la barre de mesure : les mesures qui reviennent se ressemblent.
+func _figure_limit(notes: Array, first: int, end: int, together: int) -> int:
+	var next := first + 1
+	while next < end and notes[next].step / BAR == notes[first].step / BAR:
+		next += 1
+	var enough := next - first >= 2 and end - next >= 2
+	if next < end and enough and notes[next].step - notes[next - 1].step > together and notes[next + 1].step / BAR == notes[next].step / BAR:
+		return next
+	return end
+
+
+## Choisit la figure qui commence à la note `first`. Les changements de côté tombent si possible sur
+## un temps, et une note rapide n'est seule que dans un 1-1-1-1 ou un 1-1-2.
+func _pick_figure(notes: Array, first: int, end: int, together: int, singles_bar: int) -> Array:
+	var left := end - first
+	if left == 1:
+		return [1]
+	var best := []
+	var top := -INF
+	for k in FIGURES.size():
+		var figure: Array = FIGURES[k]
+		var at := first
+		var ok := true
+		var on_beat := 0.0
+		var changes := 0
+		for size: int in figure:
+			at += size
+			if at < end:
+				ok = ok and notes[at].step - notes[at - 1].step > together
+				on_beat += 1.0 if notes[at].step % 4 == 0 else 0.0
+				changes += 1
+			elif at > end:
+				ok = false
+				break
+		if not ok or end - at == 1:
+			continue
+		var score := _random(notes[first], 10 + k) + 0.5 * on_beat / maxi(changes, 1) + 0.12 * figure.size()
+		if figure[0] == 1:
+			score += SINGLES_BONUS if figure.size() == 4 else 0.0
+			var start: int = notes[first].step
+			var regular := range(1, 4).all(func(i: int) -> bool: return notes[first + i].step == start + 2 * i)
+			if not regular or start % 4 != 0 or start / BAR - singles_bar < SINGLES_EVERY:
+				continue
+		if score > top:
+			top = score
+			best = figure
+	if not best.is_empty():
+		return best
+	# Notes trop serrées pour une figure : le plus petit groupe que l'on peut couper.
+	for size in range(2, left - 1):
+		if notes[first + size].step - notes[first + size - 1].step > together:
+			return [size]
+	return [left]
+
+
+## Suite d'un 1-1-1-1 : gauche-droite-gauche-droite, ou un tour comme gauche-haut-droite-bas.
+func _next_single(note: Dictionary, path: Array[int], turn: bool) -> int:
+	if path.size() >= 2:
+		return _opposite(path[-2]) if turn else path[-2]
+	var across: bool = path[0] in [Dir.UP, Dir.DOWN]
+	if not across and not turn:
+		return _opposite(path[0])
+	var second := _random(note, 2) < 0.5
+	if across:
+		return Dir.LEFT if second != _mirrored(note) else Dir.RIGHT
+	return Dir.UP if second else Dir.DOWN
+
+
+## Le registre du son propose un côté, surtout en début de mesure et sur les sons forts ; on évite
+## les côtés déjà très utilisés et les allers-retours qui durent.
+func _best_side(notes: Array, from: int, to: int, state: Dictionary, linked: bool, strength: PackedFloat64Array) -> int:
+	var note: Dictionary = notes[from]
+	if state.section != note.step / (BAR * 2):
+		state.section = note.step / (BAR * 2)
+		state.counts = [0, 0, 0, 0]
+	var used: int = state.counts[0] + state.counts[1] + state.counts[2] + state.counts[3]
+	var accent := 1.6 if note.step % BAR == 0 or strength[note.step] > 0.8 else 1.0
+	var best := 0
+	var top := -INF
+	for side in 4:
+		var plain := _opposite(side) if _mirrored(note) and side in [Dir.LEFT, Dir.RIGHT] else side
+		var score := 0.7 * _random(note, 30 + plain)
+		for i in range(from, to):
+			score += (accent if notes[i].dir == plain else (0.4 if notes[i].other == plain else 0.0)) / (to - from)
+		score -= 5.0 * maxf((state.counts[side] + 1.0) / (used + 4.0) - 0.25, 0)
+		if side == state.last:
+			score -= 100.0 if linked or state.run + to - from > LONGEST else 0.6
+		elif side == state.before:
+			score -= 50.0 if note.step - state.pair_from >= BAR else 0.4
+		if state.last in [Dir.UP, Dir.DOWN] and side == _opposite(state.last):
+			score -= 0.7  # les allers-retours bas-haut lassent vite
+		if score > top:
+			top = score
+			best = side
+	return best
+
+
+func _remember(state: Dictionary, side: int, size: int, step: int) -> void:
+	state.counts[side] += size
+	if side == state.last:
+		state.run += size
+		return
+	if side != state.before:
+		state.pair_from = state.last_from
+	state.last_from = step
+	state.before = state.last
+	state.last = side
+	state.run = size
+
+
+func _opposite(side: int) -> int:
+	return [Dir.RIGHT, Dir.LEFT, Dir.DOWN, Dir.UP][side]
+
+
+func _mirrored(note: Dictionary) -> bool:
+	return note.use % 4 >= 2
+
+
+## Hasard reproductible de 0 à 1 : il ne dépend que de la phrase et de la place dans la mesure.
+## La première et la troisième mesure d'une phrase partagent les mêmes tirages.
+func _random(note: Dictionary, salt: int) -> float:
+	var bar: int = note.step / BAR % PHRASE
+	var key := hash([note.motif, note.use / 4, 0 if bar == 2 else bar, note.step % BAR, salt])
+	return float(key % 10007) / 10007
 
 
 # --- Outils ---
