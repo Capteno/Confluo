@@ -34,9 +34,10 @@ static func button(text: String, accept: Callable) -> Dictionary:
 	return {"kind": Kind.BUTTON, "text": func() -> String: return text, "accept": accept}
 
 
-## `change` reçoit -1 ou 1 ; `can` dit si ce sens est encore possible.
-static func choice(text: Callable, change: Callable, can: Callable, accept := Callable()) -> Dictionary:
-	return {"kind": Kind.CHOICE, "text": text, "change": change, "can": can, "accept": accept}
+## `change` reçoit -1 ou 1 ; `can` dit si ce sens est encore possible. `rating` : étoiles affichées
+## après le texte, facultatif.
+static func choice(text: Callable, change: Callable, can: Callable, accept := Callable(), rating := Callable()) -> Dictionary:
+	return {"kind": Kind.CHOICE, "text": text, "change": change, "can": can, "accept": accept, "rating": rating}
 
 
 ## Valeur de 0 à 1.
@@ -194,13 +195,36 @@ func draw_item(item: Dictionary, row: Rect2, focused: bool) -> void:
 		Kind.BUTTON:
 			write(item.text.call(), row, 18, color)
 		Kind.CHOICE:
-			write(item.text.call(), row.grow_individual(-60, 0, -60, 0), 20, color)
+			var stars: float = item.rating.call() if item.rating.is_valid() else 0.0
+			if stars > 0:
+				write_rated(item.text.call(), stars, row, color)
+			else:
+				write(item.text.call(), row.grow_individual(-60, 0, -60, 0), 20, color)
 			for way: int in [-1, 1]:
 				var tip := row.get_center() + Vector2(way * (row.size.x / 2 - 26), 0)
 				var shade: float = (1.0 if focused else 0.5) if item.can.call(way) else 0.12
 				draw_polyline(PackedVector2Array([tip + Vector2(-way * 6, -8), tip, tip + Vector2(-way * 6, 8)]), Color(color, shade), 2.5, true)
 		Kind.SLIDER:
 			draw_slider(item, row, color, focused)
+
+
+## « Difficile  5,7 » suivi d'une étoile, le tout centré.
+func write_rated(text: String, stars: float, row: Rect2, color: Color) -> void:
+	var font := ThemeDB.fallback_font
+	var number := ("%.1f" % stars).replace(".", ",")
+	var text_width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 20).x
+	var number_width := font.get_string_size(number, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x
+	var x := row.get_center().x - (text_width + 22 + number_width + 24) / 2
+	write(text, Rect2(x - 10, row.position.y, text_width + 20, row.size.y), 20, color)
+	x += text_width + 22
+	write(number, Rect2(x - 10, row.position.y, number_width + 20, row.size.y), 17, color)
+	var center := Vector2(x + number_width + 15, row.get_center().y)
+	var points := PackedVector2Array()
+	for i in 10:
+		points.append(center + Vector2.UP.rotated(TAU * i / 10) * (9.0 if i % 2 == 0 else 4.0))
+	draw_colored_polygon(points, color)
+	points.append(points[0])
+	draw_polyline(points, color, 1.0, true)
 
 
 ## Fine ligne lumineuse aux couleurs du fond, avec un halo autour du curseur.

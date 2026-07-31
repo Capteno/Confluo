@@ -65,6 +65,18 @@ var _side := Dir.LEFT  # prochaine direction d'une note médium
 var _flux: Array[PackedFloat32Array] = []  # indexé par ALL, LOW, MID, HIGH
 
 
+## Note de difficulté d'une liste de notes, en étoiles : notes par seconde, plus changements de côté
+## par seconde, plus changements rapides (à QUICK ou moins), qui comptent donc deux fois.
+static func rate(notes: Array) -> float:
+	if notes.size() < 2:
+		return 0.0
+	var effort := float(notes.size())
+	for i in range(1, notes.size()):
+		if notes[i].dir != notes[i - 1].dir:
+			effort += 2.0 if notes[i].t - notes[i - 1].t <= QUICK else 1.0
+	return effort / maxf(notes[-1].t - notes[0].t, 1)
+
+
 ## Renvoie { bpm, start, on_grid, notes: { easy, normal, hard } } où chaque niveau est une
 ## liste de { t, force, dir }, ou un dictionnaire vide et `error`.
 func analyze(stream: AudioStream) -> Dictionary:

@@ -40,6 +40,7 @@ var selected := 0
 var error_text := ""
 var removed_songs: Array = []  # morceaux fournis avec le jeu que le joueur a supprimés
 var scores := Scores.new()
+var ratings := {}  # chemin du morceau -> étoiles de chaque difficulté
 var pad := Pad.new()
 var fullscreen := false
 var focused := true  # la fenêtre du jeu est au premier plan
@@ -137,6 +138,7 @@ func _exit_tree() -> void:
 ## Les musiques du joueur passent en premier et remplacent celles du jeu si le nom est le même.
 func list_songs() -> void:
 	songs.clear()
+	ratings.clear()
 	var names := []
 	for dir: String in [USER_SONGS, BUILTIN_SONGS]:
 		for file in DirAccess.get_files_at(dir):
@@ -247,11 +249,24 @@ func open_main_menu(focus := "Jouer") -> void:
 			Menu.choice(func() -> String: return songs[selected].get_file().get_basename(), change_song,
 					func(_way: int) -> bool: return songs.size() > 1, play_selected),
 			Menu.choice(func() -> String: return LEVEL_NAMES[level], change_level,
-					func(way: int) -> bool: return level + way in [0, 1, 2], play_selected),
+					func(way: int) -> bool: return level + way in [0, 1, 2], play_selected, song_rating),
 			Menu.button("Jouer", play_selected),
 		] + items
 		items.insert(4, Menu.button("Supprimer ce morceau", confirm_deletion))
 	menu.open("RhythmDancer", [], items, {"focus": focus, "subtitle": best_score_text})
+
+
+## Étoiles du morceau et de la difficulté choisis. Elles sont tirées des notes elles-mêmes : chaque
+## nouvelle analyse a donc sa note, et les anciens morceaux aussi. 0 si le fichier est illisible.
+func song_rating() -> float:
+	var path := songs[selected]
+	if not ratings.has(path):
+		ratings[path] = {}
+		var chart: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+		if chart is Dictionary and chart.get("notes") is Dictionary:
+			for key: String in LEVELS:
+				ratings[path][key] = SongAnalyzer.rate(chart.notes.get(key, []))
+	return ratings[path].get(LEVELS[level], 0.0)
 
 
 func best_score_text() -> String:
