@@ -42,6 +42,10 @@ const QUICK := 0.3  # secondes : des notes plus proches que cela s'enchaînent d
 const SINGLES_BONUS := 0.3  # plus c'est grand, plus il y a de 1-1-1-1
 const SINGLES_EVERY := 2  # mesures entre deux figures 1-1-1-1 ou 1-1-2, au moins
 const LONGEST := 4  # notes de suite du même côté, au plus
+# Durée dans la note de difficulté, en secondes.
+const USUAL_LENGTH := 180.0
+const LONGEST_REST := 2.0  # une pause ne compte pas pour plus que cela
+const LENGTH_WEIGHT := 0.15  # doubler la durée ajoute 11 % ; 0 pour l'ignorer
 const SAME_PHRASE := 0.95  # ressemblance à partir de laquelle deux phrases partagent leurs motifs
 
 var progress := 0.0
@@ -66,15 +70,19 @@ var _flux: Array[PackedFloat32Array] = []  # indexé par ALL, LOW, MID, HIGH
 
 
 ## Note de difficulté d'une liste de notes, en étoiles : notes par seconde, plus changements de côté
-## par seconde, plus changements rapides (à QUICK ou moins), qui comptent donc deux fois.
+## par seconde, plus changements rapides (à QUICK ou moins), qui comptent donc deux fois. Un morceau
+## plus long que USUAL_LENGTH vaut un peu plus, un plus court un peu moins ; les pauses comptent peu.
 static func rate(notes: Array) -> float:
 	if notes.size() < 2:
 		return 0.0
 	var effort := float(notes.size())
+	var played := 0.0
 	for i in range(1, notes.size()):
+		var gap: float = notes[i].t - notes[i - 1].t
+		played += minf(gap, LONGEST_REST)
 		if notes[i].dir != notes[i - 1].dir:
-			effort += 2.0 if notes[i].t - notes[i - 1].t <= QUICK else 1.0
-	return effort / maxf(notes[-1].t - notes[0].t, 1)
+			effort += 2.0 if gap <= QUICK else 1.0
+	return effort / maxf(notes[-1].t - notes[0].t, 1) * pow(played / USUAL_LENGTH, LENGTH_WEIGHT)
 
 
 ## Renvoie { bpm, start, on_grid, notes: { easy, normal, hard } } où chaque niveau est une
