@@ -28,11 +28,12 @@ const PHRASE := 4  # mesures par phrase
 # syncopation : bonus aux notes hors des temps. grid : cases utilisables (4 = que les temps,
 # 2 = croches, 1 = doubles croches). together : des notes plus proches que cela, en secondes,
 # arrivent du même côté ; à un quart de temps d'écart, c'est toujours le cas. paired : plus proches
-# que cela, elles changent de côté au plus toutes les deux notes.
+# que cela, elles changent de côté au plus toutes les deux notes. longest : nombre maximal de notes
+# de suite du même côté, 0 pour aucune limite.
 const DIFFICULTIES := {
-	"easy": {"density": 1.2, "gap": 0.4, "syncopation": 0.0, "grid": 2, "together": 0.3, "paired": 0.3},
-	"normal": {"density": 2.3, "gap": 0.2, "syncopation": 0.15, "grid": 1, "together": 0.3, "paired": 0.3},
-	"hard": {"density": 3.8, "gap": 0.13, "syncopation": 0.25, "grid": 1, "together": 0.2, "paired": 0.3},
+	"easy": {"density": 1.2, "gap": 0.4, "syncopation": 0.0, "grid": 2, "together": 0.3, "paired": 0.3, "longest": 0},
+	"normal": {"density": 2.3, "gap": 0.2, "syncopation": 0.15, "grid": 1, "together": 0.3, "paired": 0.3, "longest": 0},
+	"hard": {"density": 3.8, "gap": 0.13, "syncopation": 0.25, "grid": 1, "together": 0.2, "paired": 0.3, "longest": 4},
 }
 const SILENCE := 0.12  # en dessous de cette force, il n'y a pas de son à taper
 const REGISTER_SHARES := [0.28, 0.46, 0.26]  # part visée des notes graves, médium, aiguës
@@ -510,8 +511,10 @@ func _compose(strength: PackedFloat64Array, registers: Array[PackedFloat64Array]
 						_register_bars(registers, usual, first + b, 1))
 			for place: int in played:
 				if bar[place] >= SILENCE:
-					_add_note(notes, {"step": (first + b) * BAR + place, "dir": played[place]}, gap, strength)
+					_add_note(notes, {"step": (first + b) * BAR + place, "dir": played[place].dir, "other": played[place].other}, gap, strength)
 	_join_close_notes(notes, maxi(1, floori(rules.together / step)), maxi(1, floori(rules.paired / step)))
+	if rules.longest > 0:
+		_limit_runs(notes, maxi(1, floori(rules.together / step)), maxi(1, floori(rules.paired / step)), rules.longest)
 	return notes
 
 
@@ -552,19 +555,21 @@ func _choose_steps(profile: PackedFloat64Array, count: int, gap: int, rules: Dic
 # --- 5. Directions ---
 
 
-## Grave en bas, aigu en haut, médium à gauche et à droite en alternance.
+## Grave en bas, aigu en haut, médium à gauche et à droite en alternance. `other` est la direction
+## du deuxième registre le plus présent, pour les files trop longues.
 func _directions(steps: Array[int], colors: Array[PackedFloat64Array]) -> Dictionary:
 	var result := {}
 	for place in steps:
 		var low := colors[0][place]
 		var mid := colors[1][place]
 		var high := colors[2][place]
+		var half := Dir.LEFT if place % 8 < 4 else Dir.RIGHT
 		if low >= mid and low >= high:
-			result[place] = Dir.DOWN
+			result[place] = {"dir": Dir.DOWN, "other": Dir.UP if high >= mid else half}
 		elif high >= mid:
-			result[place] = Dir.UP
+			result[place] = {"dir": Dir.UP, "other": Dir.DOWN if low >= mid else half}
 		else:
-			result[place] = _side
+			result[place] = {"dir": _side, "other": Dir.DOWN if low >= high else Dir.UP}
 			_side = Dir.RIGHT if _side == Dir.LEFT else Dir.LEFT
 	return result
 
@@ -584,6 +589,69 @@ func _join_close_notes(notes: Array, together: int, paired: int) -> void:
 				cut += 1
 			_share_direction(notes, first, cut)
 			first = cut
+
+
+## Coupe les files de plus de `longest` notes du même côté : un groupe sur deux part ailleurs.
+func _limit_runs(notes: Array, together: int, paired: int, longest: int) -> void:
+	var first := 0
+	while first < notes.size():
+		var end := first + 1
+		while end < notes.size() and notes[end].dir == notes[first].dir:
+			end += 1
+		if end - first > longest:
+			var cuts := _best_cuts(notes, first, end, together, paired, longest)
+			for k in range(1, cuts.size() - 1, 2):
+				# Le dernier groupe ne doit pas prolonger la file suivante.
+				var next: int = notes[end].dir if cuts[k + 1] == end and end < notes.size() else -1
+				_send_elsewhere(notes, cuts[k], cuts[k + 1], next)
+		first = end
+
+
+## Bornes des groupes, de `longest` notes au plus. On change de côté de préférence en début de mesure
+## ou sur un temps, jamais entre deux notes à `together` ou moins, quitte à dépasser `longest`.
+## Une note enchaînée vite (`paired`) n'est jamais laissée seule de son côté.
+func _best_cuts(notes: Array, first: int, end: int, together: int, paired: int, longest: int) -> Array[int]:
+	# Vrai si la note i suit la précédente à `reach` ou moins.
+	var follows := func(i: int, reach: int) -> bool:
+		return i > 0 and i < notes.size() and notes[i].step - notes[i - 1].step <= reach
+	var cost := {first: 0.0}
+	var before := {}
+	for stop in range(first + 1, end + 1):
+		var price := 0.0
+		if stop < end:
+			if follows.call(stop, together):
+				continue
+			if follows.call(stop, paired) and not (follows.call(stop - 1, paired) and follows.call(stop + 1, paired)):
+				continue
+			var place: int = notes[stop].step % BAR
+			price = 0.3 if place == 0 else (0.5 if place % 8 == 0 else (0.8 if place % 4 == 0 else 2.0))
+		for start: int in cost.keys():
+			var alone := stop - start == 1
+			if alone and (follows.call(start, paired) or follows.call(stop, paired)):
+				continue
+			var total: float = cost[start] + price + (1.0 if alone else 0.0) + 100.0 * maxi(stop - start - longest, 0)
+			if not cost.has(stop) or total < cost[stop]:
+				cost[stop] = total
+				before[stop] = start
+	var cuts: Array[int] = [end]
+	while cuts[0] != first:
+		cuts.push_front(before[cuts[0]])
+	return cuts
+
+
+## Donne au groupe la direction secondaire la plus fréquente, différente de l'actuelle et de `next`.
+func _send_elsewhere(notes: Array, from: int, to: int, next: int) -> void:
+	var current: int = notes[from].dir
+	var votes := [0.0, 0.0, 0.0, 0.0]
+	votes[[Dir.RIGHT, Dir.LEFT, Dir.DOWN, Dir.UP][current]] = 0.5  # à défaut, le côté opposé
+	for i in range(from, to):
+		votes[notes[i].other] += 1
+	var winner := -1
+	for dir in 4:
+		if dir != current and dir != next and (winner < 0 or votes[dir] > votes[winner]):
+			winner = dir
+	for i in range(from, to):
+		notes[i].dir = winner
 
 
 ## La direction la plus fréquente du groupe l'emporte, ou celle de la première note à égalité.
