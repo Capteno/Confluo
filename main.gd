@@ -253,7 +253,7 @@ func open_main_menu(focus := "Jouer") -> void:
 			Menu.button("Jouer", play_selected),
 		] + items
 		items.insert(4, Menu.button("Supprimer ce morceau", confirm_deletion))
-	menu.open("RhythmDancer", [], items, {"focus": focus, "subtitle": best_score_text})
+	menu.open("Confluo", [], items, {"focus": focus, "subtitle": best_score_text})
 
 
 ## Étoiles du morceau et de la difficulté choisis. Elles sont tirées des notes elles-mêmes : chaque
